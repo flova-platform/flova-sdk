@@ -168,29 +168,35 @@ static void test_persistence_is_optional_and_coalesced() {
 static void test_provisioning_parser_is_bounded_and_rejects_duplicates() {
   const char valid[] =
       "{\"wifi_ssid\":\"lab\",\"wifi_password\":\"secret\","
-      "\"link_url\":\"wss://engine.example/link\",\"token\":\"once\"}";
+      "\"link_url\":\"mqtts://broker.example:8883\",\"token\":\"once\"}";
   flova::ProvisioningHandoff input;
   flova::WifiRuntimeData wifi = {};
   TEST_ASSERT_TRUE(
       flova::parseWifiProvisioningHandoff(valid, strlen(valid), input, &wifi));
   TEST_ASSERT_TRUE(flova::validWifiRuntimeData(wifi));
   TEST_ASSERT_EQUAL_STRING("lab", wifi.ssid);
-  TEST_ASSERT_EQUAL_STRING("wss://engine.example/link", input.linkUrl);
+  TEST_ASSERT_EQUAL_STRING("mqtts://broker.example:8883", input.linkUrl);
+
+  const char websocket[] =
+      "{\"wifi_ssid\":\"lab\",\"wifi_password\":\"secret\","
+      "\"link_url\":\"wss://engine.example/link\",\"token\":\"once\"}";
+  TEST_ASSERT_FALSE(
+      flova::parseWifiProvisioningHandoff(websocket, strlen(websocket), input));
 
   const char duplicate[] =
       "{\"wifi_ssid\":\"lab\",\"wifi_ssid\":\"other\","
-      "\"link_url\":\"wss://engine.example/link\",\"token\":\"once\"}";
+      "\"link_url\":\"mqtts://broker.example:8883\",\"token\":\"once\"}";
   TEST_ASSERT_FALSE(
       flova::parseWifiProvisioningHandoff(duplicate, strlen(duplicate), input));
   TEST_ASSERT_FALSE(
       flova::parseWifiProvisioningHandoff(valid, strlen(valid) - 1, input));
   const char nested[] =
       "{\"wrapper\":{\"wifi_ssid\":\"lab\"},"
-      "\"link_url\":\"wss://engine.example/link\",\"token\":\"once\"}";
+      "\"link_url\":\"mqtts://broker.example:8883\",\"token\":\"once\"}";
   TEST_ASSERT_FALSE(
       flova::parseWifiProvisioningHandoff(nested, strlen(nested), input));
   const char trailing[] =
-      "{\"wifi_ssid\":\"lab\",\"link_url\":\"wss://engine.example/link\","
+      "{\"wifi_ssid\":\"lab\",\"link_url\":\"mqtts://broker.example:8883\","
       "\"token\":\"once\",}";
   TEST_ASSERT_FALSE(
       flova::parseWifiProvisioningHandoff(trailing, strlen(trailing), input));

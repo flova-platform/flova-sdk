@@ -10,6 +10,8 @@ namespace {
 FlovaClient& client = board_test::client();
 auto temperature = FLOVA_DATASTREAM(client, double, "temperature");
 auto humidity = FLOVA_DATASTREAM(client, double, "humidity");
+auto dryCalibration = FLOVA_SETTING(client, int64_t, "dry_adc", 710);
+auto wetCalibration = FLOVA_SETTING(client, int64_t, "wet_adc", 245);
 #if TEST_COMMAND_CHECK_ENABLED
 auto power = FLOVA_DATASTREAM(client, bool, "power");
 static flova::WriteResult acceptPower(bool) { return flova::accept(); }
@@ -127,6 +129,10 @@ void loop() {
   provisionIfNeeded();
   const uint32_t start = micros();
   client.run();
+  if (client.restartRequired()) {
+    board_test::restart();
+    return;
+  }
   const uint32_t elapsed = micros() - start;
   board_test::sampleMemory();
   ++runCount;

@@ -18,6 +18,9 @@ provisioning service. Hardware evidence is recorded below and in private run rep
   session token** for that device. The older Devices REST provisioning-token
   API is not interchangeable with this session token. Do not use a production
   device, token, database or network.
+  For calibration rollout tests, this firmware also declares integer
+  `dry_adc` and `wet_adc` settings. It reboots on the SDK's restart request to
+  activate a newly transferred configuration.
 - ESP8266 additionally needs double, read-only `free_heap_bytes` and
   `largest_free_block_bytes` streams. These four streams fit its unchanged
   custom SDK capacity; temperature and humidity are generated test readings.
