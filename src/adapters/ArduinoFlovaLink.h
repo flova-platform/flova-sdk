@@ -35,6 +35,7 @@ class ArduinoFlovaLink : public FlovaClientLink {
 
   void pollBootstrap() { serviceTransport(); }
   bool applicationPaused() const override { return maintenance_ || handshakePaused_; }
+  bool maintenanceActive() const override { return maintenance_; }
   void setHandshakeHandlers(bool (*enter)(void*), bool (*leave)(void*), void* context) override {
     enterHandshake_ = enter; leaveHandshake_ = leave; handshakeContext_ = context;
   }
@@ -294,7 +295,13 @@ class ArduinoFlovaLink : public FlovaClientLink {
       return;
     }
     serviceTransport();
-    if (transport_.connected()) reconnectBackoff_.reset();
+    if (!transport_.connected()) {
+      // An acknowledgement can only arrive on the session that sent it.
+      pendingHeartbeatId_ = 0;
+      pendingHeartbeatAt_ = 0;
+    } else {
+      reconnectBackoff_.reset();
+    }
     if (heartbeatAckSupported_ && pendingHeartbeatId_ &&
         millis() - pendingHeartbeatAt_ >= kHeartbeatAckTimeoutMs) {
       FLOVA_SERIAL_PRINTLN_WARN("[flova] Link heartbeat acknowledgement timed out");
