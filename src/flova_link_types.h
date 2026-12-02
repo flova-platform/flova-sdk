@@ -336,6 +336,11 @@ struct config_begin_config_command_id {
 	struct zcbor_string config_begin_config_command_id;
 };
 
+struct config_begin_config_settings_delta_r {
+	uint64_t config_begin_config_settings_delta_base_generation;
+	uint64_t config_begin_config_settings_delta_changed_sequence;
+};
+
 struct config_begin {
 	uint64_t config_begin_config_generation;
 	struct zcbor_string config_begin_config_checksum;
@@ -346,6 +351,8 @@ struct config_begin {
 	struct zcbor_string config_begin_config_link_url;
 	struct config_begin_config_command_id config_begin_config_command_id;
 	bool config_begin_config_command_id_present;
+	struct config_begin_config_settings_delta_r config_begin_config_settings_delta;
+	bool config_begin_config_settings_delta_present;
 };
 
 struct state_reading {

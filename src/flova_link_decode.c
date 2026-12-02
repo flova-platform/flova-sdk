@@ -45,6 +45,7 @@ static bool decode_ota_profile(zcbor_state_t *state, struct ota_profile *result)
 static bool decode_command_result_ok(zcbor_state_t *state, struct command_result_ok *result);
 static bool decode_command_result_error(zcbor_state_t *state, struct command_result_error *result);
 static bool decode_repeated_config_begin_config_command_id(zcbor_state_t *state, struct config_begin_config_command_id *result);
+static bool decode_repeated_config_begin_config_settings_delta(zcbor_state_t *state, struct config_begin_config_settings_delta_r *result);
 static bool decode_state_reading(zcbor_state_t *state, struct state_reading *result);
 static bool decode_state_readings(zcbor_state_t *state, struct state_readings *result);
 static bool decode_typed_value(zcbor_state_t *state, struct typed_value_fields_r *result);
@@ -470,6 +471,21 @@ static bool decode_repeated_config_begin_config_command_id(
 	bool res = ((((zcbor_uint64_expect(state, (8))))
 	&& (zcbor_bstr_decode(state, (&(*result).config_begin_config_command_id)))
 	&& ((((((*result).config_begin_config_command_id.len == 16)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))));
+
+	log_result(state, res, __func__);
+	return res;
+}
+
+static bool decode_repeated_config_begin_config_settings_delta(
+		zcbor_state_t *state, struct config_begin_config_settings_delta_r *result)
+{
+	zcbor_log("%s\r\n", __func__);
+
+	bool res = ((((zcbor_uint64_expect(state, (9))))
+	&& (zcbor_list_start_decode(state) && ((((zcbor_uint64_decode(state, (&(*result).config_begin_config_settings_delta_base_generation)))
+	&& ((((((((*result).config_begin_config_settings_delta_base_generation <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
+	&& ((zcbor_uint64_decode(state, (&(*result).config_begin_config_settings_delta_changed_sequence)))
+	&& ((((((((*result).config_begin_config_settings_delta_changed_sequence <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_list_end_decode(state))));
 
 	log_result(state, res, __func__);
 	return res;
@@ -1181,13 +1197,15 @@ static bool decode_config_begin(
 	&& (zcbor_tstr_decode(state, (&(*result).config_begin_config_link_url)))
 	&& ((((((*result).config_begin_config_link_url.len >= 1)
 	&& ((*result).config_begin_config_link_url.len <= 192)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
-	&& zcbor_present_decode(&((*result).config_begin_config_command_id_present), (zcbor_decoder_t *)decode_repeated_config_begin_config_command_id, state, (&(*result).config_begin_config_command_id))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_map_end_decode(state))));
+	&& zcbor_present_decode(&((*result).config_begin_config_command_id_present), (zcbor_decoder_t *)decode_repeated_config_begin_config_command_id, state, (&(*result).config_begin_config_command_id))
+	&& zcbor_present_decode(&((*result).config_begin_config_settings_delta_present), (zcbor_decoder_t *)decode_repeated_config_begin_config_settings_delta, state, (&(*result).config_begin_config_settings_delta))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_map_end_decode(state))));
 
 	if (false) {
 		/* For testing that the types of the arguments are correct.
 		 * A compiler error here means a bug in zcbor.
 		 */
 		decode_repeated_config_begin_config_command_id(state, (&(*result).config_begin_config_command_id));
+		decode_repeated_config_begin_config_settings_delta(state, (&(*result).config_begin_config_settings_delta));
 	}
 
 	log_result(state, res, __func__);

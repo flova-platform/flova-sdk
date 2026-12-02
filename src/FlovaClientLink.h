@@ -19,6 +19,8 @@ enum class OtaInstallResult : uint8_t {
 // The facade needs a small bootstrap lifecycle in addition to the portable
 // Link contract. Board implementations provide it; the runtime never knows
 // which TLS, Wi-Fi, or socket type is underneath.
+namespace flova { namespace config { struct Record; } }
+
 class FlovaClientLink : public flova::Link {
  public:
   virtual void setHandshakeHandlers(bool (*)(void*), bool (*)(void*), void*) {}
@@ -73,6 +75,7 @@ class FlovaClientLink : public flova::Link {
       flova::config::Unit& output) = 0;
   // Skip the transport's generation envelope when comparing validated records.
   virtual uint8_t configurationContentOffset(uint32_t) const { return 0; }
+  virtual bool rebaseConfigurationRecord(flova::config::Record&, uint32_t) { return false; }
   virtual void setConfigurationGeneration(uint32_t generation) = 0;
   virtual uint32_t configurationGeneration() const = 0;
 #if FLOVA_OFFLINE_GUARDRAIL_CAPACITY

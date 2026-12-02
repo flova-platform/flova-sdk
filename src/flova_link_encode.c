@@ -45,6 +45,7 @@ static bool encode_ota_profile(zcbor_state_t *state, const struct ota_profile *i
 static bool encode_command_result_ok(zcbor_state_t *state, const struct command_result_ok *input);
 static bool encode_command_result_error(zcbor_state_t *state, const struct command_result_error *input);
 static bool encode_repeated_config_begin_config_command_id(zcbor_state_t *state, const struct config_begin_config_command_id *input);
+static bool encode_repeated_config_begin_config_settings_delta(zcbor_state_t *state, const struct config_begin_config_settings_delta_r *input);
 static bool encode_state_reading(zcbor_state_t *state, const struct state_reading *input);
 static bool encode_state_readings(zcbor_state_t *state, const struct state_readings *input);
 static bool encode_typed_value(zcbor_state_t *state, const struct typed_value_fields_r *input);
@@ -441,6 +442,21 @@ static bool encode_repeated_config_begin_config_command_id(
 	bool res = ((((zcbor_uint64_put(state, (8))))
 	&& ((((((*input).config_begin_config_command_id.len == 16)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
 	&& (zcbor_bstr_encode(state, (&(*input).config_begin_config_command_id)))));
+
+	log_result(state, res, __func__);
+	return res;
+}
+
+static bool encode_repeated_config_begin_config_settings_delta(
+		zcbor_state_t *state, const struct config_begin_config_settings_delta_r *input)
+{
+	zcbor_log("%s\r\n", __func__);
+
+	bool res = ((((zcbor_uint64_put(state, (9))))
+	&& (zcbor_list_start_encode(state, 2) && (((((((((((*input).config_begin_config_settings_delta_base_generation <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
+	&& (zcbor_uint64_encode(state, (&(*input).config_begin_config_settings_delta_base_generation))))
+	&& (((((((((*input).config_begin_config_settings_delta_changed_sequence <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
+	&& (zcbor_uint64_encode(state, (&(*input).config_begin_config_settings_delta_changed_sequence))))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_list_end_encode(state, 2))));
 
 	log_result(state, res, __func__);
 	return res;
@@ -1063,7 +1079,7 @@ static bool encode_config_begin(
 {
 	zcbor_log("%s\r\n", __func__);
 
-	bool res = (((zcbor_map_start_encode(state, 9) && (((((zcbor_uint64_put(state, (0))))
+	bool res = (((zcbor_map_start_encode(state, 10) && (((((zcbor_uint64_put(state, (0))))
 	&& ((((((((*input).config_begin_config_generation <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
 	&& (zcbor_uint64_encode(state, (&(*input).config_begin_config_generation))))
 	&& (((zcbor_uint64_put(state, (1))))
@@ -1086,7 +1102,8 @@ static bool encode_config_begin(
 	&& ((((((*input).config_begin_config_link_url.len >= 1)
 	&& ((*input).config_begin_config_link_url.len <= 192)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
 	&& (zcbor_tstr_encode(state, (&(*input).config_begin_config_link_url))))
-	&& (!(*input).config_begin_config_command_id_present || encode_repeated_config_begin_config_command_id(state, (&(*input).config_begin_config_command_id)))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_map_end_encode(state, 9))));
+	&& (!(*input).config_begin_config_command_id_present || encode_repeated_config_begin_config_command_id(state, (&(*input).config_begin_config_command_id)))
+	&& (!(*input).config_begin_config_settings_delta_present || encode_repeated_config_begin_config_settings_delta(state, (&(*input).config_begin_config_settings_delta)))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_map_end_encode(state, 10))));
 
 	log_result(state, res, __func__);
 	return res;

@@ -53,8 +53,8 @@ struct Begin {
 };
 
 // The generated zcbor wrapper must reject a body longer than length before it
-// copies into this record. The installer copies this one bounded value into its
-// single workspace only while writing and reading it back.
+// copies into this record. It may decode directly into the installer's single
+// workspace, which the installer also uses for storage read-back.
 struct Record {
   uint64_t messageId;
   uint32_t generation;
@@ -128,7 +128,8 @@ enum class Status : uint8_t {
   DuplicateMismatch = 9,
   ChecksumMismatch = 10,
   StorageFailure = 11,
-  VerificationFailure = 12
+  VerificationFailure = 12,
+  DeltaUnavailable
 };
 
 struct Ack {
@@ -353,38 +354,41 @@ class Installer {
 
   Ack record(const Record& record) {
     Ack ack = acknowledgement(record.messageId, record.generation, record.sequence);
-    if (phase_ == Phase::Committed || phase_ == Phase::Finalized) {
-      if (record.generation != manifest_.generation)
-        return with(ack, record.generation < manifest_.generation ? Status::StaleGeneration
-                                                                    : Status::InvalidRecord);
-      if (!valid(record) || record.length > manifest_.maximumRecordBytes ||
-          record.sequence >= manifest_.recordCount)
-        return with(ack, Status::InvalidRecord);
-      if (!storage_.readRecord(manifest_.generation, record.sequence, workspace_))
-        return with(ack, Status::VerificationFailure);
-      return with(ack, same(workspace_, record) ? Status::Duplicate : Status::DuplicateMismatch);
-    }
-    if (phase_ != Phase::Receiving) return with(ack, Status::InvalidRecord);
+    if (phase_ == Phase::Idle) return with(ack, Status::InvalidRecord);
     if (record.generation != manifest_.generation)
       return with(ack, record.generation < manifest_.generation ? Status::StaleGeneration : Status::InvalidRecord);
     if (!valid(record) || record.length > manifest_.maximumRecordBytes ||
         record.sequence >= manifest_.recordCount)
       return with(ack, Status::InvalidRecord);
 
-    if (record.sequence < nextSequence_) {
-      if (!storage_.readRecord(manifest_.generation, record.sequence, workspace_))
-        return with(ack, Status::VerificationFailure);
-      return with(ack, same(workspace_, record) ? Status::Duplicate : Status::DuplicateMismatch);
+    const bool duplicate = phase_ != Phase::Receiving || record.sequence < nextSequence_;
+    if (!duplicate) {
+      if (record.sequence != nextSequence_) return with(ack, Status::OutOfOrder);
+      if (!storage_.writeRecord(manifest_.generation, record))
+        return with(ack, Status::StorageFailure);
     }
-    if (record.sequence != nextSequence_) return with(ack, Status::OutOfOrder);
 
-    // The only application record workspace is overwritten for every record.
-    workspace_ = record;
-    if (!storage_.writeRecord(manifest_.generation, workspace_))
-      return with(ack, Status::StorageFailure);
-    if (!storage_.readRecord(manifest_.generation, record.sequence, workspace_) ||
-        !same(workspace_, record))
+    // Arduino decodes into workspace_. Preserve a fingerprint across read-back
+    // without holding a second maximum-size record on the device.
+    const bool aliased = &record == &workspace_;
+    Checksum expected;
+    if (aliased) fingerprint(record, expected);
+    if (!storage_.readRecord(ack.generation, ack.sequence, workspace_))
       return with(ack, Status::VerificationFailure);
+
+    bool matches = false;
+    if (valid(workspace_) && workspace_.generation == ack.generation &&
+        workspace_.sequence == ack.sequence) {
+      if (aliased) {
+        Checksum actual;
+        fingerprint(workspace_, actual);
+        matches = expected.equals(actual);
+      } else {
+        matches = same(workspace_, record);
+      }
+    }
+    if (duplicate) return with(ack, matches ? Status::Duplicate : Status::DuplicateMismatch);
+    if (!matches) return with(ack, Status::VerificationFailure);
     digest_.addRecord(workspace_);
     ++nextSequence_;
     return with(ack, Status::Accepted);
@@ -502,6 +506,12 @@ class Installer {
     return left.generation == right.generation && left.sequence == right.sequence &&
            left.kind == right.kind && left.length == right.length &&
            memcmp(left.body, right.body, left.length) == 0;
+  }
+
+  static void fingerprint(const Record& record, Checksum& checksum) {
+    Digest digest;
+    digest.addRecord(record);
+    digest.finish(checksum);
   }
 
   ConfigurationStorage& storage_;
