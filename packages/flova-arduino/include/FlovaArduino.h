@@ -590,7 +590,7 @@ class FlovaClient {
  private:
   void captureStatus(FlovaStatusSnapshot& output) const {
     output.lifecycle = lifecycle_;
-    output.maintenance = link_.applicationPaused();
+    output.maintenance = link_.maintenanceActive();
     output.networkConnected = network_.connected();
     output.tlsReady = tlsClock_.ready();
     output.linkConnected = link_.connected();

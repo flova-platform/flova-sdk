@@ -83,6 +83,8 @@ class FlovaClientLink : public flova::Link {
   virtual void setConnectionAllowed(bool) {}
   virtual bool resourceRecoveryRequired() const { return false; }
   virtual void disconnect() = 0;
+  // Explicit maintenance is independent of temporary handshake pauses.
+  virtual bool maintenanceActive() const { return false; }
   virtual void beginMaintenance() { disconnect(); }
   virtual bool maintenanceReady() { return true; }
   virtual bool maintenanceFailed() const { return false; }

@@ -140,7 +140,8 @@ class TestLink final : public FlovaClientLink {
     return true;
   }
   bool connected() const override { return online; }
-  bool applicationPaused() const override { return maintenance; }
+  bool applicationPaused() const override { return maintenance || handshakePaused; }
+  bool maintenanceActive() const override { return maintenance; }
   bool send(const flova::Message&) override { return online && !maintenance; }
   void poll() override {}
   void setReceiver(flova::MessageReceiver receiver, void* context) override {
@@ -302,6 +303,7 @@ class TestLink final : public FlovaClientLink {
   std::vector<FlovaLinkLogEvent> customReports;
   std::vector<FlovaLinkLifecycleReport> logReports;
   bool maintenance = false;
+  bool handshakePaused = false;
   bool maintenanceReadyNow = false;
   bool maintenanceFailedNow = false;
   unsigned maintenanceBegins = 0;
@@ -1050,6 +1052,9 @@ int main(int argc, char** argv) {
   assert(observer.last.linkConnected);
   assert(!observer.last.ready);
 
+  link.handshakePaused = true;
+  client.run();
+  link.handshakePaused = false;
   client.run();
   assert(observer.count == 3);
 
@@ -1074,6 +1079,16 @@ int main(int argc, char** argv) {
   client.status(snapshot);
   assert(snapshot.lifecycle == FlovaLifecycle::AwaitingProvisioning);
   assert(strcmp(snapshot.errorCode, "invalid_firmware_target") == 0);
+  link.beginMaintenance();
+  client.run();
+  CHECK(observer.count == 6);
+  CHECK(observer.kinds[5] == FlovaStatusEventKind::MaintenanceChanged);
+  CHECK(observer.last.maintenance);
+  link.endMaintenance();
+  client.run();
+  CHECK(observer.count == 7);
+  CHECK(observer.kinds[6] == FlovaStatusEventKind::MaintenanceChanged);
+  CHECK(!observer.last.maintenance);
   // Exercise transfer -> typed workspace reuse through the real lifecycle.
   client.setStatusListener(nullptr);
   assert(client.provision(flova::ProvisioningHandoff(

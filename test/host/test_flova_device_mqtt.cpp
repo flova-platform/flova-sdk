@@ -152,7 +152,8 @@ static bool verifyComposedBootstrapPhases(Entropy& entropy) {
   broker.slowOpen = true;
   if (!start()) return false;
   link.pollBootstrap();
-  if (!link.applicationPaused() || hooks.pause != 1 || hooks.resume || !broker.frames.empty())
+  if (!link.applicationPaused() || link.maintenanceActive() ||
+      hooks.pause != 1 || hooks.resume || !broker.frames.empty())
     return false;
   link.disconnect();
   if (link.applicationPaused() || hooks.resume != 1 || !broker.linkClosed()) return false;
@@ -178,10 +179,62 @@ static bool verifyComposedBootstrapPhases(Entropy& entropy) {
          !link.takeBootstrapCommitted(result);
 }
 
+static bool verifyHeartbeatAcrossReconnect(Entropy& entropy) {
+  Broker broker;
+  ArduinoFlovaLink link(broker, entropy);
+  if (!link.configure("mqtts://mqtt.example:8883",
+                      "00112233-4455-6677-8899-aabbccddeeff",
+                      "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") ||
+      !link.begin()) return false;
+  link.setConnectionAllowed(true);
+  const auto poll = [&] {
+    for (unsigned i = 0; i < 32; ++i) link.poll();
+  };
+  const auto authenticateSession = [&] {
+    poll();
+    const struct auth_ok auth = {1700000000000ULL, 30000, 1};
+    broker.sendFrame(2, 0, auth, cbor_encode_auth_ok);
+    poll();
+  };
+
+  authenticateSession();
+  FlovaLinkHeartbeat heartbeat = {};
+  strcpy(heartbeat.firmwareVersion, "1.0.0");
+  strcpy(heartbeat.firmwareTarget, "test-board");
+  strcpy(heartbeat.otaBootLayoutVersion, "legacy");
+  heartbeat.messageId = 100;
+  if (!link.publishHeartbeat(heartbeat)) return false;
+  const uint8_t empty = 0;
+  broker.sendFrame(0x21, heartbeat.messageId, empty, cbor_encode_ping);
+  poll();
+
+  ++heartbeat.messageId;
+  if (!link.publishHeartbeat(heartbeat)) return false;
+  poll();
+  broker.open = false;
+  nowMs += 5000;
+  authenticateSession();
+  const uint32_t attempts = link.connectionAttempts();
+  if (attempts != 2) return false;
+  ++heartbeat.messageId;
+  if (!link.publishHeartbeat(heartbeat)) return false;
+  poll();
+
+  nowMs += 10000;
+  poll();
+  if (link.connectionAttempts() != attempts) return false;
+
+  nowMs += 5000;
+  poll();
+  return link.connectionAttempts() == attempts + 1;
+}
+
 int main(int argc, char** argv) {
   Entropy entropy;
   if (argc == 2 && strcmp(argv[1], "--session-phases") == 0)
     return verifyComposedBootstrapPhases(entropy) ? 0 : 1;
+  if (!verifyHeartbeatAcrossReconnect(entropy)) return 1;
+  nowMs = 0;
   {
     Broker broker;
     ArduinoDeviceLink link(broker, entropy);

@@ -460,6 +460,7 @@ class ArduinoDeviceLink final {
     }
     if (!active_ && !connecting_) return;
     if (!platform_.serviceLinkWrite()) {
+      FLOVA_SERIAL_PRINTLN_WARN("[flova] Link failed stage=transport_write");
       if (bootstrap_) setBootstrapError("link_transport_write_failed");
       connectionAttemptFailed_ = true;
       disconnect();
@@ -471,6 +472,7 @@ class ArduinoDeviceLink final {
         if (status == FlovaLinkOpenStatus::InProgress) return;
         if (status == FlovaLinkOpenStatus::Failed ||
              !startMqttSession()) {
+          FLOVA_SERIAL_PRINTLN_WARN("[flova] Link failed stage=transport_open_or_mqtt_start");
           if (bootstrap_)
             setBootstrapError(status == FlovaLinkOpenStatus::Failed
                                   ? platform_.linkError()
@@ -482,6 +484,7 @@ class ArduinoDeviceLink final {
         transportOpening_ = false;
       }
       if (!mqtt_ || !mqtt_->poll()) {
+        FLOVA_SERIAL_PRINTLN_WARN("[flova] Link failed stage=mqtt_handshake");
         if (bootstrap_)
           setBootstrapError(mqtt_ && mqtt_->credentialsRejected()
                                 ? "mqtt_bootstrap_not_authorized"
@@ -513,7 +516,11 @@ class ArduinoDeviceLink final {
       if (!platform_.serviceLinkWrite()) { disconnect(false); return; }
     }
     if (!active_ || pendingFrameCount_ || platform_.linkWriteBusy()) return;
-    if (!mqtt_ || !mqtt_->poll()) { disconnect(false); return; }
+    if (!mqtt_ || !mqtt_->poll()) {
+      FLOVA_SERIAL_PRINTLN_WARN("[flova] Link failed stage=mqtt_runtime");
+      disconnect(false);
+      return;
+    }
     if (active_ && authenticated_ && !bindingPending_ && lifecycleProbePending_ && !mqtt_->busy()) {
       const uint8_t empty = 0;
       if (sendEncoded(0x04, UINT64_MAX, empty, encodeLifecycleProbe)) lifecycleProbePending_ = false;
