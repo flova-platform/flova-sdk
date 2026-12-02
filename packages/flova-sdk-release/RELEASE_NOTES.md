@@ -1,3 +1,9 @@
+FlovaSDK 0.6.2 retains configuration acknowledgements while MQTT is busy
+and verifies durable record read-back even when the installer reuses its
+input buffer. With a compatible Engine and a confirmed base, a single
+setting edit can send only the changed record. Full-generation verification
+and A/B rollback still apply.
+
 FlovaSDK 0.6.1 reports maintenance events only for explicit maintenance
 operations. TLS handshakes still pause application work when necessary.
 Device Link discards pending heartbeat acknowledgements when a session
