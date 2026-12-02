@@ -48,6 +48,24 @@ pending for retry after five seconds. There is no capability probe for this
 message. The maximum complete frame is 159 bytes. Sequence gaps in a view
 filtered to one kind of log are not necessarily losses.
 
+### Durable runtime settings
+
+An Arduino SDK that supports settings deltas announces support with PING
+message ID `UINT64_MAX-2` after authentication. Engine replies with PONG.
+Engine can then send a single changed parameter record against the confirmed
+configuration for that session. CONFIG_BEGIN key 9 carries the base generation
+and the changed record's original sequence. The record count and checksum still
+describe the complete target. Older peers and unsynchronized sessions use the
+full transfer.
+
+The device copies unchanged records from the active bank into the inactive
+bank, one per loop, re-encoding them for the target generation. It verifies
+and promotes the complete candidate using the existing A/B transaction. The
+checksum and activation report have the same meaning on both paths. If the device
+cannot reuse the base, it rejects with `configuration_delta_unavailable` and
+Engine sends the full generation with fresh message IDs. Retries reuse their
+outstanding frame's ID, generation and sequence.
+
 ### Scheduling
 
 Platform schedules are cloud-only and use the existing command message with

@@ -403,10 +403,11 @@ class FlovaClient {
       }
       link_.setConnectionAllowed(!networkSetup_ && network_.connected() && tlsClock_.ready());
       serviceLiveConfiguration(!networkSetup_ && network_.connected() && tlsClock_.ready());
+      retryConfigurationAck();
       hardware_.setConnected(link_.connected());
       if (!link_.applicationPaused()) hardware_.run();
       if (lifecycle_ != FlovaLifecycle::Runtime) return;
-      device_.runLoop(liveConfiguration_ == LiveConfiguration::Idle);
+      device_.runLoop(liveConfiguration_ == LiveConfiguration::Idle && !configurationAckPending_);
       hardware_.serviceActuators(link_.connected() && !link_.applicationPaused());
       if (factoryResetRequestedAt_ &&
           (!device_.commandResultPending(factoryResetCommandId_) ||
@@ -420,7 +421,8 @@ class FlovaClient {
       }
       if (networkSetup_ || liveConfiguration_ != LiveConfiguration::Idle) return;
       drainConfiguration(false);
-      if (configurationActivation_.active() || liveConfiguration_ != LiveConfiguration::Idle) return;
+      if (configurationActivation_.active() || liveConfiguration_ != LiveConfiguration::Idle ||
+          configurationAckPending_) return;
       processOta();
       if (otaDraining_) return;
       serviceOtaBoot();
@@ -916,6 +918,16 @@ class FlovaClient {
       return rejected;
     }
     if (input.phase == FlovaLinkConfigurationPhase::Begin) {
+      if (input.baseGeneration && input.generation != activeConfigurationGeneration_ &&
+          (input.baseGeneration != activeConfigurationGeneration_ ||
+           input.recordCount != activeConfigurationRecordCount_ ||
+           input.sequence >= input.recordCount)) {
+        flova::config::Ack rejected;
+        rejected.messageId = input.messageId;
+        rejected.generation = input.generation;
+        rejected.status = flova::config::Status::DeltaUnavailable;
+        return rejected;
+      }
       flova::config::Begin begin;
       begin.messageId = input.messageId;
       begin.generation = input.generation;
@@ -926,6 +938,16 @@ class FlovaClient {
       return configurationMemory_->installer.begin(begin);
     }
     if (input.phase == FlovaLinkConfigurationPhase::Record) {
+      if (configurationDelta_.base &&
+          (input.sequence != configurationDelta_.changed ||
+           input.recordType != static_cast<uint8_t>(flova::config::RecordKind::Parameter))) {
+        flova::config::Ack rejected;
+        rejected.messageId = input.messageId;
+        rejected.generation = input.generation;
+        rejected.sequence = input.sequence;
+        rejected.status = flova::config::Status::DeltaUnavailable;
+        return rejected;
+      }
       flova::config::Record& record = configurationMemory_->installer.workspace();
       record = flova::config::Record();
       record.messageId = input.messageId;
@@ -990,6 +1012,8 @@ class FlovaClient {
         return "configuration_storage_failed";
       case flova::config::Status::VerificationFailure:
         return "configuration_verification_failed";
+      case flova::config::Status::DeltaUnavailable:
+        return "configuration_delta_unavailable";
       case flova::config::Status::Accepted:
       case flova::config::Status::Duplicate:
       case flova::config::Status::AlreadyCommitted:
@@ -999,6 +1023,14 @@ class FlovaClient {
   }
 
   void drainConfiguration(bool bootstrapping) {
+    if (configurationAckPending_) {
+      if (bootstrapping) retryConfigurationAck();
+      if (configurationAckPending_) return;
+    }
+    if (configurationDelta_.next < configurationDelta_.copyUntil) {
+      copyInheritedConfigurationRecord();
+      return;
+    }
 #if defined(FLOVA_EXTERNAL_CONFIGURATION_ENABLED)
     if (!externalConfigurationPending_ && !link_.configurationRecordPending()) return;
 #else
@@ -1026,8 +1058,18 @@ class FlovaClient {
       return;
     }
 #endif
-    const FlovaLinkConfigurationPhase phase =
-        configurationMemory_->record.phase;
+    const auto& input = configurationMemory_->record;
+    const auto phase = input.phase;
+    const uint32_t baseGeneration = input.baseGeneration;
+    const uint32_t changedSequence = input.sequence;
+    const uint32_t recordCount = input.recordCount;
+    if (phase == FlovaLinkConfigurationPhase::Begin && !baseGeneration &&
+        configurationDelta_.base && input.generation == configurationReportWorkspace_.generation) {
+      // A delayed delta BEGIN may have arrived just before the full fallback.
+      configurationMemory_->installer.reset();
+      configurationDelta_ = ConfigurationDelta();
+      configurationTransferActive_ = false;
+    }
     configurationReportWorkspace_ = FlovaLinkConfigurationReport();
     configurationReportWorkspace_.messageId =
         configurationMemory_->record.messageId;
@@ -1038,8 +1080,7 @@ class FlovaClient {
     memcpy(configurationReportWorkspace_.checksum,
            configurationMemory_->record.checksum,
            sizeof(configurationReportWorkspace_.checksum));
-    flova::config::Ack ack =
-        applyConfiguration(configurationMemory_->record);
+    flova::config::Ack ack = applyConfiguration(input);
     if (phase == FlovaLinkConfigurationPhase::Begin && ack.accepted()) configurationTransferActive_ = true;
     // The CONFIG_END input has a record_count, not a sequence. The installer
     // returns the protocol acknowledgement sequence for each phase, so copy
@@ -1047,6 +1088,26 @@ class FlovaClient {
     configurationReportWorkspace_.messageId = ack.messageId;
     configurationReportWorkspace_.generation = ack.generation;
     configurationReportWorkspace_.sequence = ack.sequence;
+    if (ack.status == flova::config::Status::Accepted) {
+      if (phase == FlovaLinkConfigurationPhase::Begin && baseGeneration) {
+        configurationDelta_.base = baseGeneration;
+        configurationDelta_.changed = changedSequence;
+        configurationDelta_.count = recordCount;
+        configurationDelta_.copyUntil = changedSequence;
+        if (changedSequence) return;
+      } else if (phase == FlovaLinkConfigurationPhase::Record && configurationDelta_.base) {
+        configurationDelta_.next = changedSequence + 1;
+        configurationDelta_.copyUntil = configurationDelta_.count;
+        if (configurationDelta_.next < configurationDelta_.copyUntil) return;
+      }
+    }
+    if (phase == FlovaLinkConfigurationPhase::End && configurationDelta_.base) {
+      configurationDelta_ = ConfigurationDelta();
+      if (ack.status == flova::config::Status::ChecksumMismatch)
+        ack.status = flova::config::Status::DeltaUnavailable;
+    }
+    if (ack.status == flova::config::Status::DeltaUnavailable)
+      releaseConfigurationMemory();
     if (ack.accepted() && ack.status == flova::config::Status::Accepted &&
         phase == FlovaLinkConfigurationPhase::End) {
       flova::config::GenerationManifest manifest;
@@ -1058,6 +1119,25 @@ class FlovaClient {
     }
     publishConfigurationReport(ack.status, phase, bootstrapping);
     if (liveConfiguration_ != LiveConfiguration::Idle) releaseConfigurationMemory();
+  }
+
+  void copyInheritedConfigurationRecord() {
+    // One inherited record per loop. The active bank remains intact until
+    // the complete target passes the ordinary digest and semantic checks.
+    auto& delta = configurationDelta_;
+    auto& installer = configurationMemory_->installer;
+    auto& record = installer.workspace();
+    const auto phase = delta.copyUntil == delta.changed
+        ? FlovaLinkConfigurationPhase::Begin : FlovaLinkConfigurationPhase::Record;
+    if (!configurationStorage_.readRecord(delta.base, delta.next, record) ||
+        !link_.rebaseConfigurationRecord(record, configurationReportWorkspace_.generation) ||
+        !installer.record(record).accepted()) {
+      releaseConfigurationMemory();
+      publishConfigurationReport(flova::config::Status::DeltaUnavailable, phase, false);
+      return;
+    }
+    if (++delta.next == delta.copyUntil)
+      publishConfigurationReport(flova::config::Status::Accepted, phase, false);
   }
 
   void startConfigurationRestore(ConfigurationWorkMode mode,
@@ -1577,22 +1657,34 @@ class FlovaClient {
       }
     } else {
 #if defined(FLOVA_EXTERNAL_CONFIGURATION_ENABLED)
-      if (externalConfigurationMode_ &&
-          (phase == FlovaLinkConfigurationPhase::End ||
-           configurationReportWorkspace_.status == FlovaLinkResultStatus::Error) &&
-          externalConfigurationReportHandler_)
-        externalConfigurationReportHandler_(externalConfigurationReportContext_,
-                                            configurationReportWorkspace_);
-      else
+      if (externalConfigurationMode_) {
+        if ((phase == FlovaLinkConfigurationPhase::End ||
+             configurationReportWorkspace_.status == FlovaLinkResultStatus::Error) &&
+            externalConfigurationReportHandler_) {
+          externalConfigurationReportHandler_(externalConfigurationReportContext_,
+                                              configurationReportWorkspace_);
+        } else {
+          link_.publishConfigurationReport(configurationReportWorkspace_);
+        }
+      } else
 #endif
-        link_.publishConfigurationReport(configurationReportWorkspace_);
+      {
+        configurationAckPending_ =
+            !link_.publishConfigurationReport(configurationReportWorkspace_);
+      }
     }
     if (phase == FlovaLinkConfigurationPhase::End) configurationTransferActive_ = false;
     if (phase == FlovaLinkConfigurationPhase::End &&
         configurationReportWorkspace_.status == FlovaLinkResultStatus::Ok) {
       configurationCommittedGeneration_ = configurationReportWorkspace_.generation;
     }
-    (void)bootstrapping;
+  }
+
+  void retryConfigurationAck() {
+    // The report workspace belongs to this session until MQTT accepts it.
+    if (configurationAckPending_)
+      configurationAckPending_ =
+          !link_.publishConfigurationReport(configurationReportWorkspace_);
   }
 
   void completeConfigurationRestore() {
@@ -1894,6 +1986,7 @@ class FlovaClient {
   }
 
   void failBootstrap(const char* error) {
+    configurationAckPending_ = false;
     const bool attemptWasInProgress = pending_.inProgress != 0;
     char previousError[flova::kProvisioningErrorBytes] = {};
     memcpy(previousError, pending_.lastError, sizeof(previousError) - 1);
@@ -2080,6 +2173,7 @@ class FlovaClient {
     // A live configuration transfer cannot overlap another connection. Keep
     // its verified active generation and abort only the transient workspace.
     if (self.configurationWork_.mode != ConfigurationWorkMode::None) return false;
+    self.configurationAckPending_ = false;
     self.releaseConfigurationMemory();
     return self.device_.flushPersistence();
   }
@@ -2124,12 +2218,23 @@ class FlovaClient {
   }
 
   bool beginStorage() { return storage_.begin(); }
+  struct ConfigurationDelta {
+    uint32_t base = 0;
+    uint32_t next = 0;
+    uint32_t changed = 0;
+    uint32_t count = 0;
+    uint32_t copyUntil = 0;
+  };
+  ConfigurationDelta configurationDelta_;
+
   void releaseConfigurationMemory() {
     configurationMemory_.reset();
     configurationTransferActive_ = false;
+    configurationDelta_ = ConfigurationDelta();
   }
   FlovaPhaseStorage<ConfigurationMemory> configurationMemory_;
   bool configurationTransferActive_ = false;
+  bool configurationAckPending_ = false;
 #if defined(FLOVA_EXTERNAL_CONFIGURATION_ENABLED)
   bool externalConfigurationMode_ = false;
   bool externalConfigurationPending_ = false;

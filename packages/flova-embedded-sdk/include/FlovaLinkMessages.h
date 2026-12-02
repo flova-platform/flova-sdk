@@ -140,7 +140,8 @@ struct FlovaLinkAcknowledgement {
 struct FlovaLinkConfigurationRecord {
   uint64_t messageId;
   uint32_t generation;
-  uint32_t sequence;
+  uint32_t sequence; // Changed sequence in a delta BEGIN.
+  uint32_t baseGeneration; // Zero for a full transfer.
   uint32_t recordCount;
   uint16_t schemaVersion;
   uint16_t maximumRecordBytes;

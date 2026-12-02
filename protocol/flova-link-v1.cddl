@@ -160,7 +160,8 @@ config-begin = {
   config-device-id: 5 => uuid,
   config-template-id: 6 => uuid,
   config-link-url: 7 => url,
-  ? config-command-id: 8 => uuid
+  ? config-command-id: 8 => uuid,
+  ? config-settings-delta: 9 => [base-generation: generation, changed-sequence: sequence]
 }
 
 config-record = {

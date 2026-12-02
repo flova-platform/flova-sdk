@@ -1,4 +1,5 @@
 #include <adapters/ArduinoFlovaLink.h>
+#include <flova_link_vectors.h>
 #include <assert.h>
 #include <stdlib.h>
 #include <deque>
@@ -229,11 +230,42 @@ static bool verifyHeartbeatAcrossReconnect(Entropy& entropy) {
   return link.connectionAttempts() == attempts + 1;
 }
 
+static bool verifyConfigurationRebase(Entropy& entropy) {
+  Broker broker;
+  ArduinoDeviceLink link(broker, entropy);
+  if (!link.configure("mqtts://mqtt.example:8883") || !link.begin()) return false;
+  const FlovaLinkVector* vector = nullptr;
+  for (size_t i = 0; i < flova_link_vector_count; ++i) {
+    if (strcmp(flova_link_vectors[i].name, "config_record") == 0) {
+      vector = &flova_link_vectors[i];
+      break;
+    }
+  }
+  if (!vector) return false;
+  FlovaLinkConfigurationRecord input = {};
+  if (!link.decodeConfigurationPayload("record", vector->frame + flova::link::kHeaderBytes,
+                                       vector->frame_size - flova::link::kHeaderBytes, input))
+    return false;
+  flova::config::Record record;
+  record.generation = input.generation;
+  record.sequence = input.sequence;
+  record.length = input.recordLength;
+  memcpy(record.body, input.record, input.recordLength);
+  if (!link.rebaseConfigurationRecord(record, 256) || record.generation != 256 ||
+      record.length != input.recordLength + 2 ||
+      !link.rebaseConfigurationRecord(record, input.generation))
+    return false;
+  return record.length == input.recordLength &&
+         memcmp(record.body, input.record, input.recordLength) == 0;
+}
+
 int main(int argc, char** argv) {
   Entropy entropy;
   if (argc == 2 && strcmp(argv[1], "--session-phases") == 0)
     return verifyComposedBootstrapPhases(entropy) ? 0 : 1;
-  if (!verifyHeartbeatAcrossReconnect(entropy)) return 1;
+  if (argc == 2 && strcmp(argv[1], "--settings-rebase") == 0)
+    return verifyConfigurationRebase(entropy) ? 0 : 1;
+  if (!verifyConfigurationRebase(entropy) || !verifyHeartbeatAcrossReconnect(entropy)) return 1;
   nowMs = 0;
   {
     Broker broker;

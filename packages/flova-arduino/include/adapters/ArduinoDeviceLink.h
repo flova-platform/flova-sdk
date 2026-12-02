@@ -112,6 +112,27 @@ class ArduinoDeviceLink final {
     return readConfigurationUnit(output, value.config_record_record_body);
   }
 
+  bool rebaseConfigurationRecord(flova::config::Record& record, uint32_t generation) {
+    if (!workspace_ || !record.length || record.length > sizeof(record.body)) return false;
+    auto& value = workspace_->configurationDecodeWorkspace_;
+    memset(&value, 0, sizeof(value));
+    if (flova::link::decodeCanonical(record.body, record.length, value,
+                                     cbor_decode_config_record, cbor_encode_config_record,
+                                     workspace_->tx_, kPayloadBytes) != flova::link::CborResult::Complete ||
+        value.config_record_record_generation != record.generation ||
+        value.config_record_record_sequence != record.sequence)
+      return false;
+    value.config_record_record_generation = generation;
+    size_t length = 0;
+    if (cbor_encode_config_record(workspace_->tx_, sizeof(record.body), &value, &length) != 0 ||
+        length > sizeof(record.body))
+      return false;
+    memcpy(record.body, workspace_->tx_, length);
+    record.generation = generation;
+    record.length = static_cast<uint16_t>(length);
+    return true;
+  }
+
   // MQTT configuration uses the same bounded CBOR payloads as Flova Link,
   // wrapped in a small JSON envelope. Decode them through this existing codec
   // so MQTT cannot create a second configuration representation.
@@ -134,6 +155,7 @@ class ArduinoDeviceLink final {
                                        workspace_->tx_, kPayloadBytes) !=
           flova::link::CborResult::Complete)
         return false;
+      if (begin.config_begin_config_settings_delta_present) return false;
       output.phase = FlovaLinkConfigurationPhase::Begin;
       output.generation = static_cast<uint32_t>(begin.config_begin_config_generation);
       output.recordCount = static_cast<uint32_t>(begin.config_begin_config_record_count);
@@ -529,6 +551,9 @@ class ArduinoDeviceLink final {
       const uint8_t empty = 0;
       if (schedulingProbePending_) {
         if (sendEncoded(0x04, UINT64_MAX - 1, empty, encodeLifecycleProbe)) schedulingProbePending_ = false;
+      } else if (settingsDeltaProbePending_) {
+        if (sendEncoded(0x04, UINT64_MAX - 2, empty, encodeLifecycleProbe))
+          settingsDeltaProbePending_ = false;
       } else if (schedulingSupported_ && schedulingDirty_ &&
                  (!schedulingSent_ || millis() - schedulingSentAt_ >= 5000UL)) {
         if (sendSchedulingDeclarations()) {
@@ -958,6 +983,7 @@ class ArduinoDeviceLink final {
         lifecycleProbePending_ = true;
         schedulingSupported_ = false;
         schedulingProbePending_ = true;
+        settingsDeltaProbePending_ = true;
         schedulingDirty_ = true;
         schedulingSent_ = false;
         schedulingOffset_ = 0;
@@ -1190,6 +1216,13 @@ class ArduinoDeviceLink final {
       workspace_->inbound_.body.configuration.maximumRecordBytes = flova::config::kMaximumRecordBytes;
       copyBytes(workspace_->inbound_.body.configuration.checksum, value.config_begin_config_checksum);
       workspace_->inbound_.body.configuration.recordLength = 0;
+      if (value.config_begin_config_settings_delta_present) {
+        const auto& delta = value.config_begin_config_settings_delta;
+        workspace_->inbound_.body.configuration.baseGeneration =
+            static_cast<uint32_t>(delta.config_begin_config_settings_delta_base_generation);
+        workspace_->inbound_.body.configuration.sequence =
+            static_cast<uint32_t>(delta.config_begin_config_settings_delta_changed_sequence);
+      }
     } else if (frame.messageType == 0x29) {
       memset(&workspace_->configurationDecodeWorkspace_, 0, sizeof(workspace_->configurationDecodeWorkspace_));
       struct config_record& value = workspace_->configurationDecodeWorkspace_;
@@ -1643,6 +1676,7 @@ class ArduinoDeviceLink final {
   size_t schedulingCount_ = 0;
   size_t schedulingOffset_ = 0;
   bool schedulingSupported_ = false, schedulingProbePending_ = false;
+  bool settingsDeltaProbePending_ = false;
   bool schedulingDirty_ = true, schedulingSent_ = false;
   uint32_t schedulingSentAt_ = 0;
   const char* bindingKeys_[kMaximumDatastreamBindings] = {};

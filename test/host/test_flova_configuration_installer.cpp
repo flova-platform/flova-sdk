@@ -30,7 +30,7 @@ struct Bank {
 
 class TestConfigurationStorage : public ConfigurationStorage {
  public:
-  TestConfigurationStorage() : active_(0), failPromotion_(false) {}
+  TestConfigurationStorage() : active_(0), failPromotion_(false), corruptRead_(false) {}
 
   bool activeGeneration(uint32_t& generation) const override {
     generation = active_;
@@ -79,6 +79,7 @@ class TestConfigurationStorage : public ConfigurationStorage {
     const Bank* bank = find(generation);
     if (!bank || sequence >= bank->manifest.recordCount || !bank->written[sequence]) return false;
     record = bank->records[sequence];
+    if (corruptRead_) record.body[0] ^= 1;
     return true;
   }
 
@@ -100,6 +101,7 @@ class TestConfigurationStorage : public ConfigurationStorage {
   }
 
   void failPromotion(bool value) { failPromotion_ = value; }
+  void corruptRead(bool value) { corruptRead_ = value; }
 
  private:
   size_t activeBank() const {
@@ -123,6 +125,7 @@ class TestConfigurationStorage : public ConfigurationStorage {
   Bank banks_[2];
   uint32_t active_;
   bool failPromotion_;
+  bool corruptRead_;
 };
 
 Record record(uint32_t generation, uint32_t sequence, uint8_t value) {
@@ -207,6 +210,31 @@ void testDuplicatesAndOrdering() {
   first.body[0]++;
   assert(installer.record(first).status == Status::DuplicateMismatch);
   assert(installer.record(record(1, 2, 22)).status == Status::OutOfOrder);
+}
+
+void testAliasedRecordReadBackAndReplay() {
+  TestConfigurationStorage storage;
+  Installer installer(storage, kTestRecords);
+  const Begin transaction = begin(1, 1);
+  assert(installer.begin(transaction).accepted());
+
+  Record& workspace = installer.workspace();
+  workspace = record(1, 0, 20);
+  storage.corruptRead(true);
+  assert(installer.record(workspace).status == Status::VerificationFailure);
+  storage.corruptRead(false);
+  workspace = record(1, 0, 20);
+  assert(installer.record(workspace).status == Status::Accepted);
+  assert(installer.record(workspace).status == Status::Duplicate);
+  workspace.body[0] ^= 1;
+  assert(installer.record(workspace).status == Status::DuplicateMismatch);
+
+  assert(installer.end(end(transaction)).status == Status::Accepted);
+  workspace.body[0] ^= 1;
+  assert(installer.record(workspace).status == Status::DuplicateMismatch);
+  assert(installer.promote(1));
+  workspace.body[0] ^= 1;
+  assert(installer.record(workspace).status == Status::DuplicateMismatch);
 }
 
 void testChecksumMismatchDoesNotPromote() {
@@ -323,6 +351,7 @@ void testDigestIsSha256OfThePersistedRecordStream() {
 int main() {
   testInterruptedTransferLeavesActiveUntouched();
   testDuplicatesAndOrdering();
+  testAliasedRecordReadBackAndReplay();
   testChecksumMismatchDoesNotPromote();
   testStaleGenerationRejected();
   testCommittedGenerationReplayIsIdempotent();

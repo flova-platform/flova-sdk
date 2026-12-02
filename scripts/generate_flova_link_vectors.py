@@ -109,6 +109,7 @@ VECTORS = [
     (0x20, "guardrail_start", [7, UUID1, 1, 0, True, 12, 1_800_000_030_000, UUID2, 0xFEDCBA9876543213]),
     (0x29, "guardrail_auto_config_record", {0: 8, 1: 2, 2: {0: 3, 1: 1, 2: 9, 5: 15000, 7: [0, False]}}),
     (0x29, "guardrail_config_record", {0: 8, 1: 2, 2: {0: 3, 1: 1, 2: 8, 3: [3, F64(20.0)], 4: [3, F64(30.0)], 5: 15000, 6: 2, 7: [3, F64(4.0)], 8: 2000}}),
+    (0x28, "config_begin_settings_delta", {0: 24, 1: 1, 2: SHA, 3: 3, 4: CAPS, 5: UUID1, 6: UUID2, 7: "wss://link.flova.dev/device", 8: UUID1, 9: [23, 1]}),
 ]
 
 

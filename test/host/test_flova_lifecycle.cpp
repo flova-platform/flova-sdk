@@ -271,6 +271,17 @@ class TestLink final : public FlovaClientLink {
     memcpy(output.data.datastream.key, "relay", 6);
     return true;
   }
+  bool rebaseConfigurationRecord(flova::config::Record& record, uint32_t generation) override {
+    if (!settingsFixture) return false;
+    const auto previous = configurationContentOffset(record.generation);
+    const auto next = configurationContentOffset(generation);
+    memmove(record.body + next, record.body + previous, record.length - previous);
+    record.body[0] = generation < 24 ? generation : 24;
+    if (next == 2) record.body[1] = generation;
+    record.length = record.length - previous + next;
+    record.generation = generation;
+    return true;
+  }
   uint8_t configurationContentOffset(uint32_t generation) const override {
     return settingsFixture ? (generation < 24 ? 1 : 2) : 0;
   }
@@ -401,9 +412,12 @@ struct SettingsTransfer {
     end.checksum = begin.checksum;
   }
 
-  void deliver(FlovaClient& client, TestLink& link) const {
+  void deliver(FlovaClient& client, TestLink& link, uint32_t base = 0,
+               uint32_t changed = 0) const {
     auto& frame = link.configuration;
     frame.generation = begin.generation;
+    frame.baseGeneration = base;
+    frame.sequence = changed;
     frame.recordCount = begin.recordCount;
     frame.schemaVersion = begin.schemaVersion;
     frame.maximumRecordBytes = begin.maximumRecordBytes;
@@ -414,10 +428,16 @@ struct SettingsTransfer {
       link.configurationPending = true;
       client.run();
       CHECK(!link.configurationPending);
+      if (base && phase != FlovaLinkConfigurationPhase::End) {
+        for (unsigned i = 0; i < begin.recordCount && link.lastReport.messageId != frame.messageId; ++i)
+          client.run();
+        CHECK(link.lastReport.messageId == frame.messageId);
+      }
     };
     send(FlovaLinkConfigurationPhase::Begin);
     CHECK(link.lastReport.status == FlovaLinkResultStatus::Ok);
     for (const auto& record : records) {
+      if (base && record.sequence != changed) continue;
       frame.sequence = record.sequence;
       frame.recordType = static_cast<uint8_t>(record.kind);
       frame.recordLength = record.length;
@@ -461,7 +481,27 @@ void verifyLiveSettings() {
     const unsigned disconnects = link.disconnects;
 
     const SettingsTransfer third(3, 25, 50);
-    third.deliver(client, link);
+    auto& frame = link.configuration;
+    frame.phase = FlovaLinkConfigurationPhase::Begin;
+    frame.messageId = 41;
+    frame.generation = third.begin.generation;
+    frame.baseGeneration = 2;
+    frame.sequence = 0;
+    frame.recordCount = third.begin.recordCount;
+    frame.schemaVersion = third.begin.schemaVersion;
+    frame.maximumRecordBytes = third.begin.maximumRecordBytes;
+    memcpy(frame.checksum, third.begin.checksum.bytes, sizeof(frame.checksum));
+    const auto reportsBeforeBegin = link.reports;
+    link.configurationPending = link.blockConfigurationAck = true;
+    tick(client);
+    CHECK(!link.configurationPending && link.reports == reportsBeforeBegin);
+    tick(client);
+    CHECK(link.reports == reportsBeforeBegin);
+    link.blockConfigurationAck = false;
+    tick(client);
+    CHECK(link.reports == reportsBeforeBegin + 1);
+    CHECK(link.lastReport.messageId == 41 && link.lastReport.generation == 3);
+    third.deliver(client, link); // full BEGIN replaces the unfinished settings delta
     storage.failedWriteKey = "flova_l_b";
     tick(client, 48);
     CHECK(link.lastReport.status == FlovaLinkResultStatus::Error);
@@ -518,11 +558,31 @@ void verifyLiveSettings() {
   tick(reboot, 48);
   CHECK(reboot.ready() && low.value() == 30 && high.value() == 60);
 
-  SettingsTransfer(25, 35, 70, 11).deliver(reboot, link); // system record also changed
+  const SettingsTransfer delta(25, 30, 70);
+  const unsigned reports = link.reports;
+  delta.deliver(reboot, link, 24, 1);
+  CHECK(low.value() == 30 && high.value() == 60);
+  tick(reboot, 48);
+  CHECK(link.reports == reports + 3 && link.lastState.generation == 25);
+  CHECK(memcmp(link.lastState.checksum, delta.end.checksum.bytes, sizeof(link.lastState.checksum)) == 0);
+  CHECK(!reboot.restartRequired() && low.value() == 30 && high.value() == 70);
+  uint32_t active = 0, previous = 0;
+  banks.generations(active, previous);
+  CHECK(active == 25 && previous == 24);
+
+  link.configuration.phase = FlovaLinkConfigurationPhase::Begin;
+  link.configuration.generation = 26;
+  link.configuration.baseGeneration = 24;
+  link.configurationPending = true;
+  tick(reboot);
+  CHECK(link.lastReport.status == FlovaLinkResultStatus::Error);
+  CHECK(strcmp(link.lastReport.errorCode, "configuration_delta_unavailable") == 0);
+
+  SettingsTransfer(26, 35, 75, 11).deliver(reboot, link); // full transfer after the delta rejection
   link.maintenanceReadyNow = true;
   tick(reboot, 48);
   CHECK(reboot.restartRequired() && link.maintenanceBegins == 1);
-  CHECK(low.value() == 30 && high.value() == 60 && link.configurationGeneration() == 24);
+  CHECK(low.value() == 30 && high.value() == 70 && link.configurationGeneration() == 25);
 }
 
 void seedFailingGeneration(TestStorage& storage) {
