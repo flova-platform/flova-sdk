@@ -205,15 +205,16 @@ class ArduinoFlovaLink : public FlovaClientLink {
     return transport_.decodeStoredConfigurationUnit(payload, length, output);
   }
 
+  uint8_t configurationContentOffset(uint32_t generation) const override {
+    // Canonical CONFIG_RECORD starts with map(3), key 0, and a uint32 generation.
+    return generation < 24 ? 3 : generation < 256 ? 4 : generation < 65536 ? 5 : 7;
+  }
+
   void setConfigurationGeneration(uint32_t generation) override {
     configurationGeneration_ = generation;
     transport_.setConfigurationGeneration(generation);
   }
 
-  void setHardwareCapabilities(
-      const flova::HardwareCapabilities& capabilities) override {
-    transport_.setHardwareCapabilities(capabilities);
-  }
 
   uint32_t configurationGeneration() const override {
     return configurationGeneration_;

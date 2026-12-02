@@ -134,21 +134,24 @@ class FlovaLinkConfigurationStorage : public flova::config::ConfigurationStorage
 
   bool readRecord(uint32_t generation, uint32_t sequence,
                   flova::config::Record& record) const override {
-    if (sequence >= maximumRecords_ || sequence >= kMaximumRecordSlots) return false;
-    memset(&storedWorkspace_, 0, sizeof(storedWorkspace_));
-    StoredRecord& stored = storedWorkspace_;
-    if (!load(recordKey(generation, sequence), stored) || stored.magic != kRecordMagic ||
-        stored.generation != generation || stored.sequence != sequence ||
-        stored.length > flova::config::kMaximumRecordBytes ||
-        stored.checksum != checksum(reinterpret_cast<const uint8_t*>(&stored),
-                                    offsetof(StoredRecord, checksum)))
-      return false;
+    if (!loadRecord(generation, sequence)) return false;
+    const StoredRecord& stored = storedWorkspace_;
     record.generation = stored.generation;
     record.sequence = stored.sequence;
     record.kind = static_cast<flova::config::RecordKind>(stored.kind);
     record.length = stored.length;
     memcpy(record.body, stored.body, stored.length);
     return true;
+  }
+
+  bool matchesRecord(uint32_t generation, uint8_t storedOffset, const flova::config::Record& record,
+                     uint8_t recordOffset) const {
+    return loadRecord(generation, record.sequence) &&
+           storedWorkspace_.kind == static_cast<uint8_t>(record.kind) &&
+           storedOffset < storedWorkspace_.length && recordOffset < record.length &&
+           storedWorkspace_.length - storedOffset == record.length - recordOffset &&
+           memcmp(storedWorkspace_.body + storedOffset, record.body + recordOffset,
+                  record.length - recordOffset) == 0;
   }
 
   bool finalizeInactive(const flova::config::GenerationManifest& manifest) override {
@@ -203,6 +206,17 @@ class FlovaLinkConfigurationStorage : public flova::config::ConfigurationStorage
     uint8_t body[flova::config::kMaximumRecordBytes];
     uint32_t checksum;
   };
+
+  bool loadRecord(uint32_t generation, uint32_t sequence) const {
+    if (sequence >= maximumRecords_ || sequence >= kMaximumRecordSlots) return false;
+    memset(&storedWorkspace_, 0, sizeof(storedWorkspace_));
+    const StoredRecord& stored = storedWorkspace_;
+    return load(recordKey(generation, sequence), storedWorkspace_) &&
+           stored.magic == kRecordMagic && stored.generation == generation &&
+           stored.sequence == sequence && stored.length <= flova::config::kMaximumRecordBytes &&
+           stored.checksum == checksum(reinterpret_cast<const uint8_t*>(&stored),
+                                       offsetof(StoredRecord, checksum));
+  }
 
   struct Pointer {
     uint32_t magic;

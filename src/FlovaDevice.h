@@ -16,6 +16,8 @@
 // Clock, and Logger implementations. Keep Arduino, ESP, GPIO, networking,
 // filesystem, exceptions, RTTI, and unbounded containers out of this include
 // closure so the same core can be host-tested and reused by other boards.
+class FlovaClient;
+
 namespace flova {
 
 static const size_t kMaxDatastreams = FLOVA_DATASTREAM_CAPACITY;
@@ -418,7 +420,10 @@ class Device {
 
   // Call from the board loop. Hardware handlers and queued remote commands
   // are applied only through this lifecycle boundary.
-  void run() {
+  void run() { runLoop(true); }
+
+ private:
+  void runLoop(bool publishOutbound) {
 #if FLOVA_OFFLINE_GUARDRAIL_CAPACITY
     serviceOfflineGuardrails();
 #endif
@@ -450,7 +455,7 @@ class Device {
     }
     applyRestoredHardware();
     flushDuePersistence();
-    if (!started_ || bindingPending_ || bindingFailed_ || !link_.connected()) return;
+    if (!publishOutbound || !started_ || bindingPending_ || bindingFailed_ || !link_.connected()) return;
     if (retryNotBefore_ && clock_.milliseconds() < retryNotBefore_) return;
 #if FLOVA_OFFLINE_GUARDRAIL_CAPACITY
     publishGuardrailStatuses();
@@ -470,6 +475,7 @@ class Device {
     flushHistory();
   }
 
+ public:
   const Diagnostics& diagnostics() const { return diagnostics_; }
   StorageInfo storageInfo(bool refresh = false) {
     if (refresh) storage_.refreshCapacity();
@@ -482,22 +488,7 @@ class Device {
       if (states_[i].persistenceDirty) ok = savePersistence(states_[i]) && ok;
     return ok;
   }
-  bool reportMappedOutputOff(DatastreamId id) {
-    State* current = stateForId(id);
-    if (!current || current->valueType != ValueType::Boolean || current->safetyPolicy < 5)
-      return false;
-    update(*current, Value::from(false), Origin::Internal);
-    current->dirty = true;
-    return true;
-  }
   size_t datastreamCount() const { return count_; }
-  // Universal firmware may explicitly delegate cloud scheduling for mapped
-  // outputs. Custom declarations still opt in per stream before begin().
-  bool allowCloudSchedulingForOutputs(bool enabled) {
-    if (started_) return false;
-    cloudSchedulingForOutputs_ = enabled;
-    return true;
-  }
   Scheduling scheduling(DatastreamId id) const {
     for (size_t i = 0; i < count_; ++i)
       if (states_[i].id == id) return states_[i].scheduling;
@@ -572,8 +563,7 @@ class Device {
   }
 
   bool validateOfflineGuardrailStream(const config::Safety& record,
-                                      const config::Datastream& stream,
-                                      bool mapped) {
+                                      const config::Datastream& stream) {
     const bool output = record.datastreamId == stream.id;
     const bool legacy = !isGuardrailPolicy(record.policy);
     ValueType type;
@@ -583,29 +573,9 @@ class Device {
       return false;
 
     State* current = find(stream.key, type);
-    if (!output) {
-      return mapped ? stream.mapping.kind == config::MappingKind::DigitalInput ||
-                          stream.mapping.kind == config::MappingKind::AnalogInput
-                    : !current || guardrailInputEligible(*current);
-    }
-    if (current && !guardrailOutputEligible(*current)) return false;
-    if (!mapped) return current && hasResultWriter(*current) &&
-                        current->writeKind != WriteHandlerKind::ConfigurationValueResult;
-    if (stream.mapping.kind != config::MappingKind::DigitalOutput &&
-        stream.mapping.kind != config::MappingKind::PwmOutput) return false;
-    Value safeValue = Value::from(false);
-    if (!legacy && !configurationValue(record.safeValue, safeValue)) return false;
-    Value initial;
-    if (stream.hasDefault && (!configurationValue(stream.defaultValue, initial) ||
-                              !(initial == safeValue))) return false;
-    if (stream.mapping.kind == config::MappingKind::PwmOutput) {
-      NumericBound minimum, maximum;
-      maximum.value.integer = 100;
-      if ((stream.hasMinimum && !minimum.assign(stream.minimum)) ||
-          (stream.hasMaximum && !maximum.assign(stream.maximum))) return false;
-      return minimum.compare(safeValue) >= 0 && maximum.compare(safeValue) <= 0;
-    }
-    return true;
+    if (!output) return !current || guardrailInputEligible(*current);
+    return current && guardrailOutputEligible(*current) && hasResultWriter(*current) &&
+           current->writeKind != WriteHandlerKind::ConfigurationValueResult;
   }
 
   // Called by the configuration installer after stream registration and
@@ -757,10 +727,6 @@ class Device {
       if (!current) current = named ? named : state(unit.data.datastream.key, type);
       if (!current) return false;
       current->id = unit.data.datastream.id;
-      if (cloudSchedulingForOutputs_ && unit.data.datastream.hasMapping &&
-          (unit.data.datastream.mapping.kind == config::MappingKind::DigitalOutput ||
-           unit.data.datastream.mapping.kind == config::MappingKind::PwmOutput))
-        current->scheduling = Scheduling::CloudOnly;
       return true;
     }
     if (unit.kind == config::UnitKind::Safety) {
@@ -808,15 +774,11 @@ class Device {
       return true;
     }
     if (unit.kind == config::UnitKind::Parameter) {
-      ParameterState* parameter = parameterFor(unit.data.parameter.key);
-      ValueType declaredType;
-      if (!parameter || !configurationValueType(unit.data.parameter.valueType, declaredType) ||
-          declaredType != parameter->valueType) return false;
-      if ((unit.data.parameter.hasValue && !config::valueTypeMatches(unit.data.parameter.value, unit.data.parameter.valueType)) ||
-          (unit.data.parameter.hasDefault && !config::valueTypeMatches(unit.data.parameter.defaultValue, unit.data.parameter.valueType))) return false;
-      if (unit.data.parameter.hasDefault && !storeParameterValue(parameter->value, unit.data.parameter.defaultValue)) return false;
-      if (unit.data.parameter.hasValue && !storeParameterValue(parameter->value, unit.data.parameter.value)) return false;
-      parameter->hasValue = unit.data.parameter.hasDefault || unit.data.parameter.hasValue || parameter->hasValue;
+      const auto& source = unit.data.parameter;
+      auto* target = parameterFor(source.key);
+      if (!validParameter(source, target)) return false;
+      if (source.hasValue || source.hasDefault)
+        storeVerifiedParameterValue(target->value, source.hasValue ? source.value : source.defaultValue);
       return true;
     }
     return true;
@@ -878,14 +840,8 @@ class Device {
               ignored.assign(unit.data.safety.maximum));
     }
     if (unit.kind == config::UnitKind::Parameter) {
-      ValueType type;
-      const size_t keyLength = strnlen(unit.data.parameter.key, sizeof(unit.data.parameter.key));
-      ParameterState* parameter = parameterFor(unit.data.parameter.key);
-      return unit.data.parameter.key[0] && keyLength <= FLOVA_MAX_DATASTREAM_KEY_LENGTH &&
-             parameter && configurationValueType(unit.data.parameter.valueType, type) &&
-             parameter->valueType == type &&
-             (!unit.data.parameter.hasValue || config::valueTypeMatches(unit.data.parameter.value, unit.data.parameter.valueType)) &&
-             (!unit.data.parameter.hasDefault || config::valueTypeMatches(unit.data.parameter.defaultValue, unit.data.parameter.valueType));
+      const auto& source = unit.data.parameter;
+      return validParameter(source, parameterFor(source.key));
     }
     return unit.kind == config::UnitKind::System;
   }
@@ -893,6 +849,7 @@ class Device {
  private:
   template <typename T> friend class Datastream;
   template <typename T> friend class Setting;
+  friend class ::FlovaClient;
 
   enum class WriteHandlerKind : uint8_t {
     None,
@@ -981,10 +938,15 @@ class Device {
     char key[FLOVA_MAX_DATASTREAM_KEY_LENGTH + 1] = {};
     Value value;
     ValueType valueType = ValueType::Text;
-    bool hasValue = false;
   };
 
-  static bool storeParameterValue(Value& target, const config::Value& source) {
+  static bool validParameter(const config::Parameter& source, const ParameterState* target) {
+    return target && source.valueType == static_cast<uint8_t>(target->valueType) &&
+           (!source.hasValue || config::valueTypeMatches(source.value, source.valueType)) &&
+           (!source.hasDefault || config::valueTypeMatches(source.defaultValue, source.valueType));
+  }
+
+  static void storeVerifiedParameterValue(Value& target, const config::Value& source) {
     target.type = static_cast<ValueType>(source.kind);
     if (target.type == ValueType::Text) {
       Value::copy(target.text, source.data.text);
@@ -992,8 +954,6 @@ class Device {
     else if (target.type == ValueType::Int64) target.scalar.integer = source.data.integer;
     else if (target.type == ValueType::Float) target.scalar.floating = source.data.float32;
     else if (target.type == ValueType::Double) target.scalar.number = source.data.float64;
-    else return false;
-    return true;
   }
 
   ParameterState* parameterFor(const char* key) {
@@ -1013,7 +973,6 @@ class Device {
     memcpy(parameter.key, key, strlen(key) + 1);
     parameter.valueType = encoded.type;
     parameter.value = encoded;
-    parameter.hasValue = true;
     return &parameter;
   }
 
@@ -2434,7 +2393,6 @@ class Device {
   FactoryResetHandler factoryResetHandler_; void* factoryResetContext_;
   bool started_, bindingPending_, bindingFailed_;
   bool linkAttached_ = false;
-  bool cloudSchedulingForOutputs_ = false;
 };
 
 template <> struct Codec<bool> { static bool valid(bool) { return true; } static Value encode(bool v) { return Value::from(v); } static bool decode(const Value& v) { return v.scalar.boolean; } };
@@ -2602,7 +2560,7 @@ template <typename T> class Setting {
  public:
   Setting(Device& device, Device::ParameterState* parameter) : device_(device), parameter_(parameter) {}
   bool valid() const { return parameter_ != nullptr; }
-  bool hasValue() const { return parameter_ && parameter_->hasValue; }
+  bool hasValue() const { return valid(); }
   T value() const { return hasValue() ? Codec<T>::decode(parameter_->value) : T(); }
  private:
   Device& device_;

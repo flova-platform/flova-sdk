@@ -2,10 +2,8 @@
 
 #if defined(ARDUINO_ARCH_ESP32)
 #include <FlovaEsp32.h>
-#include <FlovaUniversalEsp32.h>
 #elif defined(ARDUINO_ARCH_ESP8266)
 #include <FlovaEsp8266.h>
-#include <FlovaUniversalEsp8266.h>
 #elif defined(__linux__)
 #include <FlovaLinux.h>
 #else
