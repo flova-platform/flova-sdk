@@ -82,7 +82,7 @@ guardrail support.
 
 ## Install
 
-These examples target the `0.6.0` source tree. If your library manager does
+These examples target the `0.6.1` source tree. If your library manager does
 not offer that version, follow the [source export instructions](https://docs.flova.ir/en/docs/sdk/install#install-from-source).
 
 ### PlatformIO
@@ -90,7 +90,7 @@ not offer that version, follow the [source export instructions](https://docs.flo
 Add the SDK to `platformio.ini`:
 
 ```ini
-lib_deps = flova-platform/FlovaSDK@^0.6.0
+lib_deps = flova-platform/FlovaSDK@^0.6.1
 ```
 
 Use the packaged ESP8266 profile in

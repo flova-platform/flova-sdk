@@ -1,3 +1,8 @@
+FlovaSDK 0.6.1 reports maintenance events only for explicit maintenance
+operations. TLS handshakes still pause application work when necessary.
+Device Link discards pending heartbeat acknowledgements when a session
+ends and reports transport failure stages on the serial log.
+
 FlovaSDK 0.6.0 removes the automatic GPIO firmware compositions. Build
 firmware with `FlovaEsp32`, `FlovaEsp8266`, or the SDK's board services.
 The firmware owns its pins and datastream handlers. Wi-Fi setup, Device Link,
