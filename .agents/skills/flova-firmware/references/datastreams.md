@@ -216,9 +216,9 @@ relay handle       → 19
 
 Normal runtime communication uses numeric IDs only.
 
-## Universal firmware
+## Runtime IDs
 
-Server-provisioned universal firmware receives numeric IDs in its configuration.
+Provisioned firmware receives numeric IDs in its configuration.
 
 Example:
 

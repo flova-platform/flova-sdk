@@ -19,8 +19,10 @@ provisioning service. Hardware evidence is recorded below and in private run rep
   API is not interchangeable with this session token. Do not use a production
   device, token, database or network.
   For calibration rollout tests, this firmware also declares integer
-  `dry_adc` and `wet_adc` settings. It reboots on the SDK's restart request to
-  activate a newly transferred configuration.
+   `dry_adc` and `wet_adc` settings. Send `v` on the serial console to capture
+   their values, active generation, uptime, and Link status. For a live settings
+   check, write both values through Engine, verify they change without a boot or
+   a new Engine connection, then send `r` to check that they survive a reboot.
 - ESP8266 additionally needs double, read-only `free_heap_bytes` and
   `largest_free_block_bytes` streams. These four streams fit its unchanged
   custom SDK capacity; temperature and humidity are generated test readings.
@@ -207,7 +209,7 @@ command handling (including explicit flush) remain outside those timers. The
 alongside host updates. Heap low-water counters,
 largest connected block and stack headroom are included. Compare the same
 board, toolchain, workload and Engine; do not infer a hard latency bound, an
-absence of leaks, or the universal firmware's memory headroom from this sketch.
+absence of leaks, or memory headroom on other firmware from this sketch.
 Matching Link ACKs establish protocol delivery; this runner does not query the
 Engine database or test dashboard rendering/history.
 

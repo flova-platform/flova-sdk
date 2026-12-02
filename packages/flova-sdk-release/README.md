@@ -7,48 +7,7 @@ the board toolchain creates the complete flash image for the selected board.
 Install `FlovaSDK` from the PlatformIO Registry for ESP32 and ESP8266. Arduino
 IDE users can install it from Library Manager for either target.
 
-## ESP32 universal firmware
-
-In Arduino IDE, select an ESP32 board, install `FlovaSDK`, and use:
-
-```cpp
-#include <Arduino.h>
-#include <FlovaUniversalEsp32.h>
-
-// Optional: define FLOVA_SETUP_PASSWORD with the device-unique label password.
-FlovaUniversalEsp32 device(FLOVA_SETUP_PASSWORD);
-
-void setup() {
-  Serial.begin(115200);
-  device.begin();
-}
-
-void loop() { device.run(); }
-```
-
-`FlovaUniversalEsp32` owns provisioning, networking, hardware mappings, OTA,
-and restart policy. Arduino IDE upload includes the bootloader and partition
-table automatically.
-
-## ESP8266 universal firmware
-
-Use Arduino IDE or the packaged `extras/platformio/esp8266/platformio.ini`
-with `<FlovaUniversalEsp8266.h>`. Stock Arduino ESP8266 core 3.1.2 is supported;
-no framework patch is needed. Keep the stock MMU and DRAM allocator.
-The packaged PlatformIO profile supplies the tested TLS settings.
-
-TLS connect operations can pause the application loop for seconds. Link and OTA
-require sufficient contiguous heap for full TLS records; allocation failures
-are reported without erasing provisioning.
-
-For a custom application, include `<FlovaSDK.h>`. It selects the right board
-facade and gives you the shared `FLOVA_*` helpers.
-
-See the [SDK installation guide](https://docs.flova.ir/en/docs/sdk/install/)
-for Arduino IDE and PlatformIO setup, or the
-[Flova IDE guide](https://docs.flova.ir/en/docs/sdk/ide/) for browser-based builds.
-
-## Managed custom applications
+## Build firmware
 
 Use `FlovaEsp32` or `FlovaEsp8266` from `<FlovaSDK.h>`.
 The packaged `Basic` Arduino sketch selects the matching class for your board;
@@ -76,7 +35,7 @@ The canonical source is maintained in
 
 `FLOVA_SETUP_PASSWORD` is optional and defaults to `nullptr` (an open setup AP).
 For protected setup, define it before including the SDK, or pass an 8–63
-character WPA password to the universal constructor. A supplied password must
+character WPA password to the board class constructor. A supplied password must
 meet that length limit. Production should use device-unique passwords.
 BLE variants require device-unique
 proof of possession through their constructor or

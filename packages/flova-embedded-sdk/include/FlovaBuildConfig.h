@@ -6,8 +6,7 @@
 // has no product defaults because available RAM and storage vary by target.
 #if !defined(FLOVA_DATASTREAM_CAPACITY) || !defined(FLOVA_TEXT_CAPACITY) || \
     !defined(FLOVA_PARAMETER_CAPACITY) || \
-    !defined(FLOVA_HISTORY_CAPACITY) || !defined(FLOVA_COMMAND_DEDUP_CAPACITY) || \
-    !defined(FLOVA_HARDWARE_INPUT_CAPACITY) || !defined(FLOVA_HARDWARE_OUTPUT_CAPACITY)
+    !defined(FLOVA_HISTORY_CAPACITY) || !defined(FLOVA_COMMAND_DEDUP_CAPACITY)
 #error "Define the Flova resource capacities in the board build profile"
 #endif
 
@@ -35,7 +34,7 @@
 #endif
 
 
-// Custom firmware opts in to application-owned actuator control.
+// Firmware opts in to application-owned actuator control.
 #ifndef FLOVA_ACTUATOR_CONTROL
 #define FLOVA_ACTUATOR_CONTROL 0
 #endif

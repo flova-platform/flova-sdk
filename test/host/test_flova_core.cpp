@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 #include <string.h>
-#include <FlovaCustomCode.h>
+#include <FlovaDatastreamHelpers.h>
 #include <FlovaDevice.h>
 #include <FlovaFactoryResetGesture.h>
 #include <FlovaProvisioning.h>
@@ -351,25 +351,6 @@ static void verifySchedulingRules() {
   sensor.datastream<double>("temperature").mode(flova::Mode::Sample)
       .scheduling(flova::Scheduling::CloudOnly);
   assert(!sensor.begin());
-
-  TestLink universalLink;
-  flova::Device universal(universalLink, storage, clock, logger);
-  assert(universal.allowCloudSchedulingForOutputs(true));
-  flova::config::Unit output = {};
-  output.kind = flova::config::UnitKind::Datastream;
-  output.data.datastream.id = 10;
-  strcpy(output.data.datastream.key, "output");
-  output.data.datastream.hasMapping = true;
-  output.data.datastream.mapping.kind = flova::config::MappingKind::DigitalOutput;
-  assert(universal.applyConfigurationUnit(output));
-  assert(universal.scheduling(10) == flova::Scheduling::CloudOnly);
-  output.data.datastream.id = 11;
-  strcpy(output.data.datastream.key, "input");
-  output.data.datastream.mapping.kind = flova::config::MappingKind::DigitalInput;
-  assert(universal.applyConfigurationUnit(output));
-  assert(universal.scheduling(11) == flova::Scheduling::Disabled);
-  assert(universal.begin());
-  assert(!universal.allowCloudSchedulingForOutputs(false));
 
   // Removed offline modes are rejected rather than widening the declaration.
   TestLink invalidLink;

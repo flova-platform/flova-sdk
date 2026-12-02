@@ -1,3 +1,8 @@
+FlovaSDK 0.6.0 removes the automatic GPIO firmware compositions. Build
+firmware with `FlovaEsp32`, `FlovaEsp8266`, or the SDK's board services.
+The firmware owns its pins and datastream handlers. Wi-Fi setup, Device Link,
+OTA, per-stream scheduling, and offline guardrails remain supported.
+
 FlovaSDK 0.5.4 consolidates offline guardrail admission, durable command
 tracking, managed provisioning recovery, and Device Link buffer management.
 Public interfaces, wire formats, and stored records are unchanged.

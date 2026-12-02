@@ -8,7 +8,6 @@
 #include <FlovaLinkCbor.h>
 #include <FlovaLinkCodec.h>
 #include <FlovaConfigurationInstaller.h>
-#include <FlovaHardware.h>
 #include <FlovaArduinoPlatform.h>
 #include <FlovaMqtt.h>
 #include <FlovaEntropy.h>
@@ -262,10 +261,6 @@ class ArduinoDeviceLink final {
     schedulingSent_ = false;
   }
 
-  void setHardwareCapabilities(
-      const flova::HardwareCapabilities& capabilities) {
-    hardwareCapabilities_ = capabilities;
-  }
 
   bool publishState(const FlovaLinkStateBatch& message) {
     if (!connected() || !message.count || message.count > FLOVA_LINK_MAX_STATE_READINGS) return false;
@@ -870,14 +865,14 @@ class ArduinoDeviceLink final {
 
   void fillCapabilities(struct capabilities& caps) const {
     caps.capabilities_datastream_slots = FLOVA_DATASTREAM_CAPACITY;
-    caps.capabilities_input_slots = hardwareCapabilities_.automaticMapping ? hardwareCapabilities_.inputSlots : 0;
-    caps.capabilities_output_slots = hardwareCapabilities_.automaticMapping ? hardwareCapabilities_.outputSlots : 0;
+    caps.capabilities_input_slots = 0;
+    caps.capabilities_output_slots = 0;
     caps.capabilities_command_slots = FLOVA_COMMAND_DEDUP_CAPACITY;
     caps.capabilities_schedule_slots = 0;
     caps.capabilities_manifest_bytes = 0;
     caps.capabilities_history_bytes = 0;
     caps.capabilities_pin_references_present = true;
-    caps.capabilities_pin_references.capabilities_pin_references = hardwareCapabilities_.automaticMapping;
+    caps.capabilities_pin_references.capabilities_pin_references = false;
 #if FLOVA_OFFLINE_GUARDRAIL_CAPACITY
     caps.capabilities_offline_guardrail_slots_present = durableGuardrails_;
     caps.capabilities_offline_guardrail_slots.capabilities_offline_guardrail_slots = FLOVA_OFFLINE_GUARDRAIL_CAPACITY;
@@ -1657,7 +1652,6 @@ class ArduinoDeviceLink final {
 #endif
   bool lifecycleSupported_ = false;
   bool lifecycleProbePending_ = false;
-  flova::HardwareCapabilities hardwareCapabilities_;
   FlovaMessageCallback callback_ = nullptr;
   FlovaMessageCallbackWithContext callbackWithContext_ = nullptr;
   void* callbackContext_ = nullptr;

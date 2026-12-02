@@ -205,11 +205,6 @@ int main() {
                                    sizeof(storageKey)));
 
   ArduinoFlovaManualHardware manualHardware;
-  const flova::HardwareCapabilities manualCapabilities =
-      manualHardware.capabilities();
-  assert(!manualCapabilities.automaticMapping);
-  assert(manualCapabilities.inputSlots == 0);
-  assert(manualCapabilities.outputSlots == 0);
   flova::config::Unit mappedUnit = {};
   mappedUnit.kind = flova::config::UnitKind::Datastream;
   mappedUnit.data.datastream.hasMapping = true;

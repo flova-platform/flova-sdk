@@ -1,8 +1,8 @@
 {
   "$schema": "https://raw.githubusercontent.com/platformio/platformio-core/develop/platformio/package/schema/library.json",
   "name": "Flova ESP8266",
-  "version": "0.5.4",
-  "description": "Flova ESP8266 board package with plug-in and universal firmware entry points",
+  "version": "0.6.0",
+  "description": "Flova ESP8266 board package with Wi-Fi provisioning and Device Link",
   "keywords": ["flova", "iot", "esp8266", "arduino"],
   "homepage": "https://github.com/flova-platform/flova-sdk",
   "repository": {
@@ -19,9 +19,9 @@
   "license": "MIT",
   "frameworks": ["arduino"],
   "platforms": ["espressif8266"],
-  "headers": ["FlovaEsp8266.h", "FlovaUniversalEsp8266.h"],
+  "headers": ["FlovaEsp8266.h"],
   "build": { "includeDir": "include" },
   "dependencies": {
-    "Flova Arduino": "^0.5.4"
+    "Flova Arduino": "^0.6.0"
   }
 }

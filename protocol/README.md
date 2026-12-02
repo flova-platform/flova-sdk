@@ -93,8 +93,6 @@ profiles on 2026-11-13:
 
 | Profile | Static RAM before | Static RAM after | Increase |
 | --- | ---: | ---: | ---: |
-| universal-esp32 | 75,592 B | 76,432 B | 840 B |
-| universal-esp8266 | 47,640 B | 48,488 B | 848 B |
 | datastream-api-esp32 | 75,312 B | 76,152 B | 840 B |
 | datastream-api-esp8266 | 40,956 B | 41,804 B | 848 B |
 
@@ -107,7 +105,7 @@ frames, not whole-call-chain maxima. The existing stack-budget guard passes.
 The physical ESP32 board E2E workload (20 seconds, three reconnects and a
 reboot) measured a 145,168 B minimum free heap, 77,812 B minimum connected
 largest free block, and 4,828 B minimum stack headroom. This is evidence for
-that custom test workload, not for the universal image, a long-run leak test,
+that test workload, not for a long-run leak test
 or physical ESP8266 TLS/OTA heap acceptance. Static RAM figures alone cannot
 establish runtime heap safety.
 

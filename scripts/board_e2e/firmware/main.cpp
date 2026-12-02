@@ -45,6 +45,17 @@ void handleTestCommand(char value) {
                     temperature.flush(), long(temperature.value() * 1000 + 0.5));
       break;
     case 'r': board_test::restart(); break;
+    case 'v': {
+      FlovaStatusSnapshot status = {};
+      client.status(status);
+      Serial.printf("FLOVA_E2E {\"event\":\"settings\",\"ms\":%lu,\"generation\":%lu,"
+                    "\"dry_adc\":%lld,\"wet_adc\":%lld,\"connected\":%u}\n",
+                    static_cast<unsigned long>(millis()),
+                    static_cast<unsigned long>(status.configurationGeneration),
+                    static_cast<long long>(dryCalibration.value()),
+                    static_cast<long long>(wetCalibration.value()), client.connected());
+      break;
+    }
     default: break;
   }
 }

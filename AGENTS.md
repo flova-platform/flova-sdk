@@ -119,7 +119,7 @@ editing these instructions implements a RAM-only profile.
   peak-heap deltas separately. Moving BSS to heap or metadata to a filesystem is
   not proof of a resource improvement. Inspect linker maps for unexplained growth.
 - Verify real partition/OTA-slot fit and relevant default/capacity/MMU profiles.
-  Do not infer physical acceptance from a universal example or probe build.
+  Do not infer physical acceptance from an example or probe build.
 - Measure storage latency, loop gaps, memory low-water marks, and largest free
   blocks where relevant. Chunking, `yield()`, and one write per loop do not prove
   deadlines are met. Account for TLS, filesystem, and maintenance peaks.
@@ -166,10 +166,10 @@ ctest --test-dir build/host --output-on-failure
 scripts/check_flova_link_contract.sh
 scripts/check_flova_public_surface.sh
 scripts/check_esp8266_stack_usage.py
-pio run -e universal-esp32 -e universal-esp8266
+pio run -e firmware-esp32 -e firmware-esp8266
 pio run -e datastream-api-esp32 -e datastream-api-esp8266
-python3 scripts/check_flova_memory.py universal-esp32 universal-esp8266
-python3 scripts/check_flova_memory.py --stock-dram universal-esp8266
+python3 scripts/check_flova_memory.py firmware-esp32 firmware-esp8266
+python3 scripts/check_flova_memory.py --stock-dram firmware-esp8266
 pio test -e test-esp32 -e test-esp8266 -e test-config-rollback-esp8266 --without-uploading --without-testing
 git diff --check
 ```

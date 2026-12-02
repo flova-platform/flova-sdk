@@ -31,8 +31,7 @@ target_compile_options(flova-core INTERFACE
   -Wall -Wextra -fno-exceptions -fno-rtti)
 target_compile_definitions(flova-core INTERFACE
   FLOVA_DATASTREAM_CAPACITY=64 FLOVA_PARAMETER_CAPACITY=8 FLOVA_TEXT_CAPACITY=128 FLOVA_HISTORY_CAPACITY=64
-  FLOVA_COMMAND_DEDUP_CAPACITY=16 FLOVA_HARDWARE_INPUT_CAPACITY=16
-  FLOVA_HARDWARE_OUTPUT_CAPACITY=16
+  FLOVA_COMMAND_DEDUP_CAPACITY=16
 )
 
 install(TARGETS flova-link-cbor flova-core flova-coremqtt EXPORT FlovaCoreTargets
@@ -50,7 +49,7 @@ install(EXPORT FlovaCoreTargets
 
 add_subdirectory(packages/flova-linux)
 
-add_executable(flova-custom-board examples/custom-board-basic/src/main.cpp)
+add_executable(flova-custom-board examples/board-port-basic/src/main.cpp)
 target_link_libraries(flova-custom-board PRIVATE flova-core)
 
 add_executable(flova-linux-example examples/linux-device/main.cpp)

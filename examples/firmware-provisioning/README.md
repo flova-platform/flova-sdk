@@ -28,13 +28,13 @@ client.provision(handoff);
 
 The handoff contains only the authoritative MQTT/TLS Link URL and short-lived
 token. The device generates its own secret. Wi-Fi credentials and network
-ownership stay with the application or universal composition.
+ownership stay with the application.
 
 Build for both supported Arduino targets:
 
 ```sh
-pio run -e custom-arduino-provisioning-esp32
-pio run -e custom-arduino-provisioning-esp8266
+pio run -e firmware-provisioning-esp32
+pio run -e firmware-provisioning-esp8266
 ```
 
 The application may call `client.startProvisioning()` from its own factory

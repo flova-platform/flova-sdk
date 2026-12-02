@@ -10,8 +10,8 @@ SoftAP setup passwords are optional: `FLOVA_SETUP_PASSWORD` defaults to
 `nullptr`, which starts an open setup AP. Nearby users can join it and submit
 provisioning settings; plain HTTP on an open AP does not protect Wi-Fi
 credentials or provisioning tokens from nearby observers. For production,
-use a device-unique 8–63 character WPA password. Pass it to the universal/
-provisioning constructor or define `FLOVA_SETUP_PASSWORD` before including
+use a device-unique 8–63 character WPA password. Pass it to the board class
+constructor or define `FLOVA_SETUP_PASSWORD` before including
 SDK headers. Supplied passwords outside that length range are rejected.
 
 BLE setup requires device-unique proof of possession

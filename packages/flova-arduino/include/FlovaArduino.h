@@ -3,7 +3,7 @@
 #include <FlovaFlashLog.h>
 
 // Advanced Arduino composition entry point. Most applications should include
-// FlovaEsp32.h, FlovaEsp8266.h, or the matching universal header instead. This
+// FlovaEsp32.h or FlovaEsp8266.h instead. This
 // header intentionally exposes FlovaClient and the bounded service seams for
 // applications that supply their own Link or provisioning adapter.
 
@@ -131,7 +131,6 @@ class FlovaClient {
     hardware_.attach(device_);
     hardware_.setFactoryResetHandler(handlePhysicalFactoryReset, this);
     device_.setFactoryResetHandler(handleFactoryResetCommand, this);
-    link_.setHardwareCapabilities(hardware_.capabilities());
     link_.setHandshakeHandlers(pauseForHandshake, resumeAfterHandshake, this);
   }
 
@@ -238,8 +237,10 @@ class FlovaClient {
     hardware_.serviceActuators(link_.connected() && network_.connected() && !link_.applicationPaused());
     runLifecycle();
     dispatchStatusChanges();
-    drainLifecycleLog();
-    drainLogEvent();
+    if (liveConfiguration_ == LiveConfiguration::Idle) {
+      drainLifecycleLog();
+      drainLogEvent();
+    }
   }
 
 #if defined(FLOVA_EXTERNAL_CONFIGURATION_ENABLED)
@@ -401,10 +402,11 @@ class FlovaClient {
         networkSetupDraining_ = false;
       }
       link_.setConnectionAllowed(!networkSetup_ && network_.connected() && tlsClock_.ready());
+      serviceLiveConfiguration(!networkSetup_ && network_.connected() && tlsClock_.ready());
       hardware_.setConnected(link_.connected());
       if (!link_.applicationPaused()) hardware_.run();
       if (lifecycle_ != FlovaLifecycle::Runtime) return;
-      device_.run();
+      device_.runLoop(liveConfiguration_ == LiveConfiguration::Idle);
       hardware_.serviceActuators(link_.connected() && !link_.applicationPaused());
       if (factoryResetRequestedAt_ &&
           (!device_.commandResultPending(factoryResetCommandId_) ||
@@ -416,9 +418,9 @@ class FlovaClient {
         stepConfigurationWork();
         return;
       }
-      if (networkSetup_) return;
+      if (networkSetup_ || liveConfiguration_ != LiveConfiguration::Idle) return;
       drainConfiguration(false);
-      if (configurationActivation_.active()) return;
+      if (configurationActivation_.active() || liveConfiguration_ != LiveConfiguration::Idle) return;
       processOta();
       if (otaDraining_) return;
       serviceOtaBoot();
@@ -432,7 +434,8 @@ class FlovaClient {
     if (networkSetup_ || lifecycle_ != FlovaLifecycle::Runtime ||
         configurationMemory_ || configurationTransferActive_ ||
         configurationWork_.mode != ConfigurationWorkMode::None ||
-        configurationActivation_.active() || otaDraining_ || otaInstallPending_ ||
+        configurationActivation_.active() || liveConfiguration_ != LiveConfiguration::Idle ||
+        otaDraining_ || otaInstallPending_ ||
         otaResultPending_ || factoryResetRequestedAt_ || powerDownDraining_ ||
         powerDownReady_ || device_.commandResultsPending()) return false;
     setLastError("");
@@ -462,6 +465,8 @@ class FlovaClient {
     memset(&pending_, 0, sizeof(pending_));
     configurationVerifiedGeneration_ = 0;
     configurationCommittedGeneration_ = 0;
+    liveConfiguration_ = LiveConfiguration::Idle;
+    runtimeReported_ = false;
     if (managedProvisioning_) return provisioningFallback();
     awaitProvisioning();
     return true;
@@ -494,7 +499,7 @@ class FlovaClient {
     if (!powerDownDraining_) {
       if (networkSetup_ || !ready() || configurationMemory_ || configurationTransferActive_ ||
           configurationWork_.mode != ConfigurationWorkMode::None ||
-          configurationActivation_.active() || otaDraining_ ||
+          configurationActivation_.active() || liveConfiguration_ != LiveConfiguration::Idle || otaDraining_ ||
           otaResultPending_ || factoryResetRequestedAt_)
         return FlovaPowerDownStatus::Busy;
       // Maintenance pauses application work and uses the existing bounded
@@ -696,6 +701,9 @@ class FlovaClient {
   bool logEventAttempted_ = false;
 
   flova::ConfigurationActivation configurationActivation_;
+  enum class LiveConfiguration : uint8_t { Idle, Acknowledge, Report };
+  LiveConfiguration liveConfiguration_ = LiveConfiguration::Idle;
+  uint32_t liveConfigurationStartedAt_ = 0;
   bool otaDraining_ = false;
   bool powerDownDraining_ = false;
   bool powerDownReady_ = false;
@@ -739,16 +747,9 @@ class FlovaClient {
     uint32_t sequence = 0;
     uint32_t priorSequence = 0;
     char keyTarget[FLOVA_MAX_DATASTREAM_KEY_LENGTH + 1] = {};
-    uint16_t mappedPins[FLOVA_HARDWARE_INPUT_CAPACITY +
-                       FLOVA_HARDWARE_OUTPUT_CAPACITY] = {};
-    uint8_t mappedInputPulls[FLOVA_HARDWARE_INPUT_CAPACITY +
-                             FLOVA_HARDWARE_OUTPUT_CAPACITY] = {};
-    size_t mappedPinCount = 0;
-    size_t inputMappingCount = 0;
-    size_t outputMappingCount = 0;
-    uint16_t statusLedPin = UINT16_MAX;
     bool systemSeen = false;
     bool bootstrapping = false;
+    bool liveSettings = false;
 #if FLOVA_OFFLINE_GUARDRAIL_CAPACITY
     struct GuardrailReference {
       DatastreamId output;
@@ -1056,6 +1057,7 @@ class FlovaClient {
       ack.status = flova::config::Status::StorageFailure;
     }
     publishConfigurationReport(ack.status, phase, bootstrapping);
+    if (liveConfiguration_ != LiveConfiguration::Idle) releaseConfigurationMemory();
   }
 
   void startConfigurationRestore(ConfigurationWorkMode mode,
@@ -1095,6 +1097,16 @@ class FlovaClient {
     configurationWork_.manifest = manifest;
     configurationWork_.bootstrapping = bootstrapping;
     configurationWork_.sequence = 0;
+    configurationWork_.liveSettings = !bootstrapping && activeConfigurationGeneration_ &&
+#if defined(FLOVA_EXTERNAL_CONFIGURATION_ENABLED)
+        !externalConfigurationMode_ &&
+#endif
+        activeConfigurationRecordCount_ == manifest.recordCount &&
+        activeConfigurationSchemaVersion_ == manifest.schemaVersion;
+    if (configurationWork_.liveSettings) {
+      configurationMemory_.initializeUnionMember(&configurationMemory_->settings);
+      configurationMemory_->settings.count = 0;
+    }
     configurationMemory_->digest.reset();
     FLOVA_LOG_INFO(logger_, "[flova] configuration verification started");
   }
@@ -1187,10 +1199,6 @@ class FlovaClient {
     configurationWork_.sequence = 0;
     configurationWork_.priorSequence = 0;
     validationDatastreamCount_ = 0;
-    configurationWork_.mappedPinCount = 0;
-    configurationWork_.inputMappingCount = 0;
-    configurationWork_.outputMappingCount = 0;
-    configurationWork_.statusLedPin = UINT16_MAX;
     configurationWork_.systemSeen = false;
 #if FLOVA_OFFLINE_GUARDRAIL_CAPACITY
     configurationWork_.guardrailCount = 0;
@@ -1207,7 +1215,6 @@ class FlovaClient {
 #endif
     if (!hardware_.resolve(unit) || !device_.validateConfigurationUnit(unit) || !hardware_.validate(unit))
       return false;
-    const flova::HardwareCapabilities capabilities = hardware_.capabilities();
     if (unit.kind == flova::config::UnitKind::Datastream) {
       if (validationDatastreamCount_ >= FLOVA_DATASTREAM_CAPACITY)
         return false;
@@ -1216,59 +1223,12 @@ class FlovaClient {
       setValidatedDatastreamId(validationDatastreamCount_,
                                unit.data.datastream.id);
       ++validationDatastreamCount_;
-      if (capabilities.automaticMapping && unit.data.datastream.hasMapping) {
-        const flova::config::MappingKind kind =
-            unit.data.datastream.mapping.kind;
-        if (kind == flova::config::MappingKind::DigitalInput ||
-            kind == flova::config::MappingKind::AnalogInput) {
-          if (++configurationWork_.inputMappingCount > capabilities.inputSlots)
-            return false;
-        } else if (kind == flova::config::MappingKind::DigitalOutput ||
-                   kind == flova::config::MappingKind::PwmOutput) {
-          if (++configurationWork_.outputMappingCount > capabilities.outputSlots)
-            return false;
-        }
-        const uint16_t pin = unit.data.datastream.mapping.pin;
-        if (configurationWork_.systemSeen ||
-            (configurationWork_.statusLedPin != UINT16_MAX &&
-             configurationWork_.statusLedPin == pin) ||
-            configurationWork_.mappedPinCount >=
-                sizeof(configurationWork_.mappedPins) /
-                    sizeof(configurationWork_.mappedPins[0]))
-          return false;
-        for (size_t i = 0; i < configurationWork_.mappedPinCount; ++i)
-          if (configurationWork_.mappedPins[i] == pin) return false;
-        configurationWork_.mappedInputPulls[configurationWork_.mappedPinCount] =
-            kind == flova::config::MappingKind::DigitalInput
-                ? (unit.data.datastream.mapping.hasPull ? unit.data.datastream.mapping.pull : 0)
-                : UINT8_MAX;
-        configurationWork_.mappedPins[configurationWork_.mappedPinCount++] = pin;
-      }
       return flova::copyBounded(unit.data.datastream.key,
                                 configurationWork_.keyTarget, true);
     }
     if (unit.kind == flova::config::UnitKind::System) {
       if (configurationWork_.systemSeen) return false;
       configurationWork_.systemSeen = true;
-      if (capabilities.automaticMapping && capabilities.statusIndicator &&
-          unit.data.system.hasStatusLedPin) {
-        configurationWork_.statusLedPin = unit.data.system.statusLedPin;
-        for (size_t i = 0; i < configurationWork_.mappedPinCount; ++i)
-          if (configurationWork_.mappedPins[i] == configurationWork_.statusLedPin)
-            return false;
-      }
-      if (capabilities.automaticMapping && unit.data.system.hasFactoryResetPin) {
-        const uint16_t pin = unit.data.system.factoryResetPin;
-        if (pin == configurationWork_.statusLedPin) return false;
-        uint8_t pull = !unit.data.system.hasFactoryResetActiveLow ||
-                               unit.data.system.factoryResetActiveLow ? 1 : 0;
-        for (size_t i = 0; i < configurationWork_.mappedPinCount; ++i) {
-          if (configurationWork_.mappedPins[i] != pin) continue;
-          pull = configurationWork_.mappedInputPulls[i];
-          if (pull == UINT8_MAX) return false;
-        }
-        if (!hardware_.validateInputMode(pin, pull)) return false;
-      }
       return true;
     }
     return true;
@@ -1287,8 +1247,16 @@ class FlovaClient {
       failConfigurationWork(true);
       return;
     }
-    if (configurationMemory_->unit.kind ==
-        flova::config::UnitKind::Datastream) {
+    const auto kind = configurationMemory_->unit.kind;
+    if (configurationWork_.liveSettings) {
+      configurationWork_.liveSettings = kind == flova::config::UnitKind::Parameter
+          ? stageLiveSetting()
+          : configurationStorage_.matchesRecord(activeConfigurationGeneration_,
+                link_.configurationContentOffset(activeConfigurationGeneration_),
+                configurationMemory_->installer.workspace(),
+                link_.configurationContentOffset(configurationWork_.generation));
+    }
+    if (kind == flova::config::UnitKind::Datastream) {
       setValidationKeyHash(configurationWork_.sequence,
                            configurationKeyHash(configurationWork_.keyTarget));
       configurationWork_.priorSequence = 0;
@@ -1296,6 +1264,29 @@ class FlovaClient {
       return;
     }
     ++configurationWork_.sequence;
+  }
+
+  bool stageLiveSetting() {
+    auto& settings = configurationMemory_->settings;
+    const auto& parameter = configurationMemory_->unit.data.parameter;
+    const bool hasValue = parameter.hasDefault || parameter.hasValue;
+    auto* target = device_.parameterFor(parameter.key);
+    if (!target) return false;
+    if (hasValue) {
+      if (settings.count == LiveSettings::kCapacity) return false;
+      for (size_t i = 0; i < settings.count; ++i)
+        if (settings.updates[i].target == target) return false;
+      auto& update = settings.updates[settings.count++];
+      update.target = target;
+      update.value = parameter.hasValue ? parameter.value : parameter.defaultValue;
+    }
+    // Reuse the record workspace only after staging the candidate value.
+    if (!decodeGenerationUnit(activeConfigurationGeneration_, configurationWork_.sequence) ||
+        configurationMemory_->unit.kind != flova::config::UnitKind::Parameter)
+      return false;
+    const auto& previous = configurationMemory_->unit.data.parameter;
+    return strcmp(previous.key, target->key) == 0 &&
+           (hasValue || (!previous.hasDefault && !previous.hasValue));
   }
 
   void stepConfigurationKeyScan() {
@@ -1392,7 +1383,7 @@ class FlovaClient {
       const auto& stream = configurationMemory_->unit.data.datastream;
       if (stream.id == policy.datastreamId || stream.id == policy.guardId) {
         if (!device_.validateOfflineGuardrailStream(
-                policy, stream, stream.hasMapping && hardware_.capabilities().automaticMapping)) {
+                policy, stream)) {
           failConfigurationWork(true);
           return false;
         }
@@ -1468,13 +1459,7 @@ class FlovaClient {
   void finishConfigurationApply() {
     FLOVA_LOG_INFO(logger_, "[flova] configuration generation applied");
     const ConfigurationWorkMode mode = configurationWork_.mode;
-    activeConfigurationGeneration_ = configurationWork_.generation;
-    if (rejectedConfigurationGeneration_ &&
-        activeConfigurationGeneration_ > rejectedConfigurationGeneration_ &&
-        storage_.remove("cfg_rejected"))
-      rejectedConfigurationGeneration_ = 0;
-    memcpy(activeConfigurationChecksum_, configurationWork_.manifest.checksum.bytes,
-           sizeof(activeConfigurationChecksum_));
+    updateActiveConfiguration();
     configurationCommittedGeneration_ = configurationWork_.generation;
     link_.setConfigurationGeneration(configurationWork_.generation);
     configurationWork_ = ConfigurationWork();
@@ -1485,6 +1470,18 @@ class FlovaClient {
     }
     lifecycle_ = FlovaLifecycle::WaitingForNetwork;
     beginSavedRuntime();
+  }
+
+  void updateActiveConfiguration() {
+    activeConfigurationGeneration_ = configurationWork_.generation;
+    activeConfigurationRecordCount_ = static_cast<uint16_t>(configurationWork_.manifest.recordCount);
+    activeConfigurationSchemaVersion_ = configurationWork_.manifest.schemaVersion;
+    memcpy(activeConfigurationChecksum_, configurationWork_.manifest.checksum.bytes,
+           sizeof(activeConfigurationChecksum_));
+    if (rejectedConfigurationGeneration_ &&
+        activeConfigurationGeneration_ > rejectedConfigurationGeneration_ &&
+        storage_.remove("cfg_rejected"))
+      rejectedConfigurationGeneration_ = 0;
   }
 
   void failConfigurationWork(bool validationFailure) {
@@ -1531,6 +1528,12 @@ class FlovaClient {
     configurationVerifiedGeneration_ = generation;
     configurationCommittedGeneration_ = generation;
     FLOVA_LOG_INFO(logger_, "[flova] configuration generation committed");
+    if (configurationWork_.liveSettings) {
+      const auto& settings = configurationMemory_->settings;
+      for (size_t i = 0; i < settings.count; ++i)
+        device_.storeVerifiedParameterValue(settings.updates[i].target->value, settings.updates[i].value);
+      updateActiveConfiguration();
+    }
     publishConfigurationReport(flova::config::Status::Accepted,
                                FlovaLinkConfigurationPhase::End,
                                bootstrapping);
@@ -1566,7 +1569,12 @@ class FlovaClient {
     if (!bootstrapping && phase == FlovaLinkConfigurationPhase::End &&
         configurationReportWorkspace_.status == FlovaLinkResultStatus::Ok) {
 #endif
-      configurationActivation_.begin(millis());
+      if (configurationReportWorkspace_.generation == activeConfigurationGeneration_) {
+        liveConfigurationStartedAt_ = millis();
+        liveConfiguration_ = LiveConfiguration::Acknowledge;
+      } else {
+        configurationActivation_.begin(millis());
+      }
     } else {
 #if defined(FLOVA_EXTERNAL_CONFIGURATION_ENABLED)
       if (externalConfigurationMode_ &&
@@ -1789,6 +1797,38 @@ class FlovaClient {
     otaResultPending_ = true;
   }
 
+  bool publishActiveConfiguration() {
+    FlovaLinkConfigurationState state = {};
+    state.messageId = nextControlMessageId();
+    state.generation = activeConfigurationGeneration_;
+    memcpy(state.checksum, activeConfigurationChecksum_, sizeof(state.checksum));
+    state.status = FlovaLinkResultStatus::Ok;
+    return link_.publishConfigurationState(state);
+  }
+
+  void serviceLiveConfiguration(bool networkReady) {
+    if (liveConfiguration_ == LiveConfiguration::Idle) return;
+    if (!networkReady || !link_.connected() || millis() - liveConfigurationStartedAt_ >= 5000UL) {
+      // Rebind with the already-applied generation if this session cannot
+      // finish the handoff. Never turn a lost ACK into a device restart.
+      link_.disconnect();
+      link_.setConfigurationGeneration(activeConfigurationGeneration_);
+      runtimeReported_ = false;
+      liveConfiguration_ = LiveConfiguration::Idle;
+      return;
+    }
+    if (liveConfiguration_ == LiveConfiguration::Acknowledge) {
+      if (!link_.publishConfigurationReport(configurationReportWorkspace_)) return;
+      liveConfiguration_ = LiveConfiguration::Report;
+    }
+    if (!publishActiveConfiguration()) return;
+    // Keep generation-bearing traffic on the old generation until the active
+    // active report is ordered behind the transfer ACK on the same connection.
+    link_.setConfigurationGeneration(activeConfigurationGeneration_);
+    runtimeReported_ = true;
+    liveConfiguration_ = LiveConfiguration::Idle;
+  }
+
   void reportRuntimeStatus() {
     const bool connected = link_.connected();
     if (!connected) {
@@ -1809,15 +1849,7 @@ class FlovaClient {
         otaPendingRecordValid_ = false;
         otaActivationFailurePending_ = false;
       }
-      if (activeConfigurationGeneration_) {
-        FlovaLinkConfigurationState state = {};
-        state.messageId = nextControlMessageId();
-        state.generation = activeConfigurationGeneration_;
-        memcpy(state.checksum, activeConfigurationChecksum_,
-               sizeof(state.checksum));
-        state.status = FlovaLinkResultStatus::Ok;
-        if (!link_.publishConfigurationState(state)) return;
-      }
+      if (activeConfigurationGeneration_ && !publishActiveConfiguration()) return;
       runtimeReported_ = true;
       lastHeartbeatAt_ = 0;
     }
@@ -2053,12 +2085,26 @@ class FlovaClient {
   }
   static bool resumeAfterHandshake(void*) { return true; }
 
+  struct LiveSettings {
+    // The Engine transfer supports four parameters. Larger custom transfers
+    // retain boot activation rather than growing the phase workspace.
+    static const size_t kCapacity = FLOVA_PARAMETER_CAPACITY < 4 ? FLOVA_PARAMETER_CAPACITY : 4;
+    struct Update {
+      flova::Device::ParameterState* target;
+      flova::config::Value value;
+    } updates[kCapacity];
+    size_t count;
+  };
+
   struct ConfigurationMemory {
     explicit ConfigurationMemory(FlovaLinkConfigurationStorage& storage)
         : installer(storage, kMaximumConfigurationRecords) {}
     flova::config::Installer installer;
     flova::config::Digest digest;
-    flova::DeviceConfiguration runtime = {};
+    union {
+      flova::DeviceConfiguration runtime = {};
+      LiveSettings settings;
+    };
     union {
       flova::ConfigurationImage image = {};
       uint8_t validation[kValidationBytes];
@@ -2111,6 +2157,8 @@ class FlovaClient {
   char firmwareTargetWorkspace_[65] = {};
   uint32_t bootstrapStartedAt_ = 0;
   uint32_t activeConfigurationGeneration_ = 0;
+  uint16_t activeConfigurationRecordCount_ = 0;
+  uint16_t activeConfigurationSchemaVersion_ = 0;
   uint32_t configurationVerifiedGeneration_ = 0;
   uint32_t rejectedConfigurationGeneration_ = 0;
   uint8_t activeConfigurationChecksum_[32] = {};

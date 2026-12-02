@@ -18,42 +18,19 @@ saved networking or starts SoftAP provisioning on a fresh device. These standard
 classes own Wi-Fi and managed restart policy starting with 0.5.0.
 `FlovaEsp32Ble` provides ESP32 with BLE setup. BLE handles provisioning, and
 the device uses its network connection for runtime Link traffic.
-`FlovaUniversalEsp32` and `FlovaUniversalEsp8266` are the full-device, no-code
-compositions. Advanced Arduino ports may include `<FlovaArduino.h>` and compose
-`FlovaClient` with their own Link, temporary provisioning, runtime network, TLS
-clock bootstrap, identity, and storage services.
-Custom Ethernet applications may include `<FlovaEthernetAdapter.h>` and inject
-an Ethernet/TLS socket implementation. The adapter owns only the bounded Link
-platform seam; the application owns the Ethernet chip library, pins, DHCP, and
-certificate setup.
-ESP32 LAN8720 applications can use `<FlovaEsp32Ethernet.h>` for the complete
-direct-device composition and automatic factory-token bootstrap.
-For an ESP32 LAN8720 composition reusing the native TCP/IP and TLS stack, see
-[`examples/custom-ethernet-esp32`](../examples/custom-ethernet-esp32).
-Managed custom applications use `FlovaEsp32` or
-`FlovaEsp8266`: the existing SoftAP and stored-network adapters with
-manual application-owned hardware handlers. These opt into durable setup and
-support Wi-Fi-only replacement without deleting Flova identity. Applications
-that own networking use explicit `FlovaClient` composition. Link uses CBOR over
-MQTT/TLS internally; a PubSubClient is not a supported facade constructor.
-Use `FlovaEsp32WithLink(link)` or `FlovaEsp8266WithLink(link)` for an injected
-transport. These facades replace the transport-taking constructors and borrow
-the link for their lifetime. Custom Link implementations should release
-retained key pointers and readers in `clearDatastreamBindings()`, and accept
-null receiver and scheduling callbacks on teardown.
-Custom hardware and provisioning adapters that retain callback contexts
-release them in `detach()` and `clearHandler()`, respectively.
-
-Configuration commit acknowledges durable storage. The running generation
-is reported after boot applies its records and hardware mappings. A failed
-candidate with a retained predecessor is rejected durably and the board
-restarts into the predecessor. Submit a newer generation to retry the change.
+Configuration commit acknowledges durable storage. ESP32 and ESP8266 Arduino
+apps with declared settings can activate a verified settings-only generation
+without rebooting or reconnecting. Read `Setting::value()` when used; an app
+that copies the value at startup will not see later changes. Datastream, safety,
+and other configuration changes still apply at boot. A failed boot candidate
+with a retained predecessor is rejected durably and the board restarts into
+the predecessor. Submit a newer generation to retry the change.
 The public protocol package is named `flova-link`; generated zcbor headers
 remain an internal implementation detail of that package.
 
 `FlovaDevice.h` is the portable runtime. New board ports implement the four
 `flova::` service interfaces and compose an explicit board class as shown in
-`examples/custom-board-basic`.
+`examples/board-port-basic`.
 
 Linux applications install `Flova::Linux` with CMake and include
 `FlovaLinux.h`. `FlovaLinux` owns the POSIX services and MQTT/TLS transport

@@ -24,8 +24,8 @@ bootstrap. The application only supplies PHY parameters and datastream
 4. Build and upload from the repository root:
 
    ```sh
-   pio run -e custom-ethernet-esp32
-   pio run -e custom-ethernet-esp32 -t upload
+   pio run -e ethernet-esp32
+   pio run -e ethernet-esp32 -t upload
    pio device monitor
    ```
 

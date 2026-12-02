@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <FlovaCustomCode.h>
+#include <FlovaDatastreamHelpers.h>
 
 class FlovaLinux;
 template <>

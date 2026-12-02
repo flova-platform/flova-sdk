@@ -38,9 +38,7 @@ persisted and reapplied to GPIO2 after a power cycle.
 Disable any automation that also toggles `LED` from `TOUCH_SENSOR` while testing
 the local behavior, or one physical touch may be toggled twice.
 
-This custom example intentionally does not use template pin mappings. The
-sketch owns GPIO2/GPIO4 directly; advanced applications can change those
-constants or replace the hardware behavior entirely.
+The firmware owns GPIO2/GPIO4. Change the pin constants to match your board.
 
 The BLE target uses the repository-owned 4 MiB A/B partition and supports
 authenticated OTA. Existing devices flashed with the previous `no_ota.csv`

@@ -6,7 +6,7 @@
 namespace {
 // This demonstrates integration into an existing application that already
 // owns Wi-Fi and an HTTP server. It is intentionally different from
-// FlovaUniversalEsp32: the SDK will not create a SoftAP or replace this server.
+// the managed board class: the SDK will not create a SoftAP or replace this server.
 const uint8_t RELAY_PIN = 2;
 const char* WIFI_SSID = "your-wifi";
 const char* WIFI_PASSWORD = "your-password";

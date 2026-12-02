@@ -60,10 +60,9 @@ Console-authored offline guardrails use the shared datastream writer for
 relay, PWM, and custom outputs. Writable state streams need a result-returning
 local writer, and the device must report any required input locally.
 
-The standard `universal-esp32` and `universal-esp8266` profiles compile out the
-shared guardrail evaluator and its storage. Choose `universal-esp32-guardrails`
-or `universal-esp8266-guardrails` to enable two slots. These builds advertise
-their slots after persistent storage initializes. Numeric and Boolean values
+By default the guardrail evaluator is disabled. Firmware that opts in via
+`FLOVA_OFFLINE_GUARDRAIL_CAPACITY` advertises its slots after persistent
+storage initializes. Numeric and Boolean values
 are stored inline.
 Text policies share a bounded pool of twice the profile's SDK text capacity.
 Custom builds can set `FLOVA_OFFLINE_GUARDRAIL_CAPACITY` and validate firmware
@@ -75,15 +74,15 @@ guardrail support.
 
 | Target                                          | Use                                                   | Start here                                                        |
 | ----------------------------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------- |
-| ESP32/ESP8266, no application code              | Flova owns setup, networking, mappings, and lifecycle | [Quick start](https://docs.flova.ir/en/docs/sdk/quickstart)       |
+| ESP32/ESP8266 firmware | The SDK handles Wi-Fi setup; firmware owns GPIO and device behavior | [Quick start](https://docs.flova.ir/en/docs/sdk/quickstart) |
 | Browser-based editing, building, and USB upload | Flova IDE in Console                                  | [Flova IDE guide](https://docs.flova.ir/en/docs/sdk/ide)          |
-| Existing Arduino application                    | Your code owns hardware and application behavior      | [Custom applications](https://docs.flova.ir/en/docs/sdk/advanced) |
+| Existing Arduino application                    | Your code owns hardware and application behavior      | [Application-owned networking](https://docs.flova.ir/en/docs/sdk/advanced) |
 | Linux or Raspberry Pi                           | Your process owns the event loop and hardware         | [Installation](https://docs.flova.ir/en/docs/sdk/install)         |
 | Other C++11 hardware                            | Your board supplies the SDK service interfaces        | [Custom boards](https://docs.flova.ir/en/docs/sdk/advanced)       |
 
 ## Install
 
-These examples target the `0.5.4` source tree. If your library manager does
+These examples target the `0.6.0` source tree. If your library manager does
 not offer that version, follow the [source export instructions](https://docs.flova.ir/en/docs/sdk/install#install-from-source).
 
 ### PlatformIO
@@ -91,7 +90,7 @@ not offer that version, follow the [source export instructions](https://docs.flo
 Add the SDK to `platformio.ini`:
 
 ```ini
-lib_deps = flova-platform/FlovaSDK@^0.5.4
+lib_deps = flova-platform/FlovaSDK@^0.6.0
 ```
 
 Use the packaged ESP8266 profile in

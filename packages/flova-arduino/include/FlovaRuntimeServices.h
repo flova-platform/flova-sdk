@@ -5,13 +5,13 @@
 
 // Normal network ownership is independent from the temporary provisioning
 // channel. Passive compositions observe application-owned connectivity;
-// universal compositions start and stop their board-owned network here.
+// board compositions start and stop their board-owned network here.
 class FlovaNetworkRuntime {
  public:
   virtual ~FlovaNetworkRuntime() {}
   virtual bool begin() { return true; }
   virtual bool stop() { return true; }
-  // Universal runtimes override this; observed/custom networking stays owned
+  // Managed Wi-Fi overrides this; application-owned networking stays owned
   // by the application and is intentionally untouched.
   virtual bool clearCredentials() { return true; }
   virtual void loop() {}

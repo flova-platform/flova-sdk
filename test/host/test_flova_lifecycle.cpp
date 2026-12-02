@@ -1,11 +1,12 @@
 #define F(value) value
 #define print println
 #include <FlovaArduino.h>
-#include <FlovaCustomCode.h>
+#include <FlovaDatastreamHelpers.h>
 #undef print
 #undef F
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 #include <map>
 #include <string>
@@ -23,6 +24,10 @@ int analogRead(uint8_t) { return 0; }
 void analogWrite(uint8_t, int) {}
 
 namespace {
+
+#define CHECK(condition) do { if (!(condition)) { \
+  fprintf(stderr, "line %d: %s\n", __LINE__, #condition); abort(); \
+} } while (false)
 
 class TestStorage final : public flova::Storage {
  public:
@@ -115,13 +120,15 @@ class TestProvisioning final : public FlovaProvisioningAdapter {
 class TestHardware final : public flova::Hardware {
  public:
   void attach(flova::Device&) override {}
-  bool apply(const flova::config::Unit&) override { return !failApply; }
+  bool apply(const flova::config::Unit&) override { ++applyCalls; return !failApply; }
+  void resetConfiguration() override { ++resetCalls; }
   void failSafe() override { ++safeCalls; }
   void run() override {}
   void setConnected(bool value) override { connected = value; }
   bool connected = false;
   bool failApply = false;
   unsigned safeCalls = 0;
+  unsigned applyCalls = 0, resetCalls = 0;
 };
 
 class TestLink final : public FlovaClientLink {
@@ -168,10 +175,17 @@ class TestLink final : public FlovaClientLink {
   }
   bool publishConfigurationReport(
       const FlovaLinkConfigurationReport& report) override {
-    lastReport = report; ++reports; return true;
+    if (blockConfigurationAck) return false;
+     lastReport = report; ++reports; return true;
   }
   bool publishConfigurationState(
-      const FlovaLinkConfigurationState&) override { return true; }
+      const FlovaLinkConfigurationState& state) override {
+    if (blockConfigurationState) return false;
+    lastState = state;
+    reportsAtState = reports;
+    ++states;
+    return true;
+  }
   bool publishHeartbeat(const FlovaLinkHeartbeat&) override { return true; }
   bool lifecycleLogsSupported() const override { return logSupport; }
   bool publishLifecycle(const FlovaLinkLifecycleReport& report) override {
@@ -199,6 +213,28 @@ class TestLink final : public FlovaClientLink {
   }
   bool decodeStoredConfigurationUnit(
       const uint8_t* payload, size_t length, flova::config::Unit& output) override {
+    if (settingsFixture) {
+      // Borrow this fixture's payload after its generation envelope.
+      const size_t offset = payload[0] == 24 ? 2 : 1;
+      CHECK(length == 16 + offset);
+      payload += offset;
+      length -= offset;
+    }
+    if (settingsFixture && (payload[0] == 1 || payload[0] == 2)) {
+      output.kind = flova::config::UnitKind::Parameter;
+      auto& parameter = output.data.parameter;
+      parameter.valueType = static_cast<uint8_t>(flova::config::ValueKind::Int64);
+      parameter.hasValue = true;
+      parameter.value.kind = flova::config::ValueKind::Int64;
+      parameter.value.data.integer = payload[1];
+      return flova::copyBounded(payload[0] == 1 ? "low" : "high", parameter.key, true);
+    }
+    if (settingsFixture && payload[0] == 3) {
+      output.kind = flova::config::UnitKind::System;
+      output.data.system.hasBatchFlushMs = true;
+      output.data.system.batchFlushMs = payload[1];
+      return true;
+    }
     assert(length == 16);
     if (guardrailFixture) {
       if (payload[0] == 0) {
@@ -234,13 +270,14 @@ class TestLink final : public FlovaClientLink {
     memcpy(output.data.datastream.key, "relay", 6);
     return true;
   }
+  uint8_t configurationContentOffset(uint32_t generation) const override {
+    return settingsFixture ? (generation < 24 ? 1 : 2) : 0;
+  }
   void setConfigurationGeneration(uint32_t generation) override {
     generation_ = generation;
   }
   uint32_t configurationGeneration() const override { return generation_; }
-  void setHardwareCapabilities(
-      const flova::HardwareCapabilities&) override {}
-  void disconnect() override { online = false; }
+  void disconnect() override { online = false; ++disconnects; }
   void beginMaintenance() override {
     ++maintenanceBegins;
     maintenance = true;
@@ -273,9 +310,13 @@ class TestLink final : public FlovaClientLink {
   bool configurationPending = false;
   bool decoderAllowed = true;
   bool guardrailFixture = false;
+  bool settingsFixture = false;
+  bool blockConfigurationAck = false, blockConfigurationState = false;
   unsigned reports = 0;
+  unsigned states = 0, disconnects = 0, reportsAtState = 0;
   FlovaLinkConfigurationRecord configuration = {};
   FlovaLinkConfigurationReport lastReport = {};
+  FlovaLinkConfigurationState lastState = {};
   std::vector<std::string> configurationKeys;
 
  private:
@@ -299,10 +340,10 @@ void observe(void* context, const FlovaStatusEvent& event) {
 
 void seedRuntimeConfiguration(TestStorage& storage) {
   flova::DeviceConfiguration configuration = {};
-  assert(flova::copyBounded("device-1", configuration.deviceId, true));
-  assert(flova::copyBounded("mqtts://mqtt.example:8883",
+  CHECK(flova::copyBounded("device-1", configuration.deviceId, true));
+  CHECK(flova::copyBounded("mqtts://mqtt.example:8883",
                             configuration.linkUrl, true));
-  assert(flova::copyBounded("secret", configuration.linkSecret, true));
+  CHECK(flova::copyBounded("secret", configuration.linkSecret, true));
   configuration.generation = 1;
 
   flova::ConfigurationImage image = {};
@@ -319,13 +360,167 @@ void seedRuntimeConfiguration(TestStorage& storage) {
   begin.maximumRecordBytes = flova::config::kMaximumRecordBytes;
   flova::config::Digest digest;
   digest.finish(begin.checksum);
-  assert(installer.begin(begin).accepted());
+  CHECK(installer.begin(begin).accepted());
   flova::config::End end;
   end.generation = begin.generation;
   end.recordCount = 0;
   end.checksum = begin.checksum;
-  assert(installer.end(end).accepted());
-  assert(installer.promote(begin.generation));
+  CHECK(installer.end(end).accepted());
+  CHECK(installer.promote(begin.generation));
+}
+
+struct SettingsTransfer {
+  flova::config::Begin begin;
+  flova::config::Record records[3];
+  flova::config::End end;
+
+  SettingsTransfer(uint32_t generation, uint8_t low, uint8_t high, uint8_t batchMs = 10) {
+    begin.generation = end.generation = generation;
+    begin.schemaVersion = 1;
+    begin.maximumRecordBytes = flova::config::kMaximumRecordBytes;
+    begin.recordCount = end.recordCount = 3;
+    const uint8_t values[] = {low, high, batchMs};
+    flova::config::Digest digest;
+    for (uint32_t i = 0; i < begin.recordCount; ++i) {
+      auto& record = records[i];
+      record.generation = generation;
+      record.sequence = i;
+      record.kind = i == 2 ? flova::config::RecordKind::System : flova::config::RecordKind::Parameter;
+      const size_t offset = generation < 24 ? 1 : 2;
+      record.length = 16 + offset;
+      memset(record.body, 0, record.length);
+      record.body[0] = generation < 24 ? generation : 24;
+      if (offset == 2) record.body[1] = generation;
+      record.body[offset] = i + 1;
+      record.body[offset + 1] = values[i];
+      digest.addRecord(record);
+    }
+    digest.finish(begin.checksum);
+    end.checksum = begin.checksum;
+  }
+
+  void deliver(FlovaClient& client, TestLink& link) const {
+    auto& frame = link.configuration;
+    frame.generation = begin.generation;
+    frame.recordCount = begin.recordCount;
+    frame.schemaVersion = begin.schemaVersion;
+    frame.maximumRecordBytes = begin.maximumRecordBytes;
+    memcpy(frame.checksum, begin.checksum.bytes, sizeof(frame.checksum));
+    const auto send = [&](FlovaLinkConfigurationPhase phase) {
+      frame.phase = phase;
+      ++frame.messageId;
+      link.configurationPending = true;
+      client.run();
+      CHECK(!link.configurationPending);
+    };
+    send(FlovaLinkConfigurationPhase::Begin);
+    CHECK(link.lastReport.status == FlovaLinkResultStatus::Ok);
+    for (const auto& record : records) {
+      frame.sequence = record.sequence;
+      frame.recordType = static_cast<uint8_t>(record.kind);
+      frame.recordLength = record.length;
+      memcpy(frame.record, record.body, record.length);
+      send(FlovaLinkConfigurationPhase::Record);
+      CHECK(link.lastReport.status == FlovaLinkResultStatus::Ok);
+    }
+    send(FlovaLinkConfigurationPhase::End);
+  }
+};
+
+void verifyLiveSettings() {
+  TestStorage storage;
+  seedRuntimeConfiguration(storage);
+  FlovaLinkConfigurationStorage banks(storage, 64);
+  flova::config::Installer installer(banks, 64);
+  const SettingsTransfer initial(2, 20, 40);
+  CHECK(installer.begin(initial.begin).accepted());
+  for (const auto& record : initial.records) CHECK(installer.record(record).accepted());
+  CHECK(installer.end(initial.end).accepted() && installer.promote(2));
+
+  TestLink link; TestClock clock; TestLogger logger; TestEntropy entropy;
+  TestIdentity identity; TestNetwork network; TestTlsClock tlsClock;
+  TestProvisioning provisioning; TestHardware hardware;
+  link.settingsFixture = true;
+  link.online = network.online = tlsClock.clockReady = true;
+  const auto tick = [&](FlovaClient& client, unsigned steps = 1) {
+    for (unsigned i = 0; i < steps; ++i) { ++testNow; client.run(); }
+  };
+
+  {
+    FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
+                       clock, logger, entropy, hardware);
+    const auto low = client.setting<int64_t>("low", 0);
+    const auto high = client.setting<int64_t>("high", 0);
+    CHECK(client.begin());
+    tick(client, 48);
+    CHECK(client.ready() && low.value() == 20 && high.value() == 40);
+    CHECK(link.lastState.generation == 2);
+    const unsigned applies = hardware.applyCalls, resets = hardware.resetCalls;
+    const unsigned disconnects = link.disconnects;
+
+    const SettingsTransfer third(3, 25, 50);
+    third.deliver(client, link);
+    storage.failedWriteKey = "flova_l_b";
+    tick(client, 48);
+    CHECK(link.lastReport.status == FlovaLinkResultStatus::Error);
+    CHECK(low.value() == 20 && high.value() == 40 && link.lastState.generation == 2);
+    storage.failedWriteKey = nullptr;
+
+    third.deliver(client, link);
+    const unsigned reports = link.reports;
+    link.blockConfigurationAck = link.blockConfigurationState = true;
+    for (unsigned i = 0; i < 48; ++i) {
+      tick(client);
+      CHECK((low.value() == 20 && high.value() == 40) || (low.value() == 25 && high.value() == 50));
+    }
+    CHECK(low.value() == 25 && high.value() == 50);
+    CHECK(link.reports == reports && link.configurationGeneration() == 2);
+    link.blockConfigurationAck = false;
+    tick(client);
+    CHECK(link.reports == reports + 1 && link.configurationGeneration() == 2);
+    CHECK(link.lastReport.generation == 3 && link.lastState.generation == 2);
+    link.blockConfigurationState = false;
+    tick(client);
+    CHECK(link.configurationGeneration() == 3 && link.lastState.generation == 3);
+    CHECK(link.reportsAtState == reports + 1);
+    CHECK(memcmp(link.lastState.checksum, third.end.checksum.bytes, sizeof(link.lastState.checksum)) == 0);
+    const auto liveReportId = link.lastState.messageId;
+
+    third.deliver(client, link); // replay of the active A/B generation
+    tick(client, 4);
+    CHECK(link.lastState.generation == 3 && link.lastState.messageId != liveReportId);
+    CHECK(client.ready() && !client.restartRequired() && link.maintenanceBegins == 0);
+    CHECK(link.disconnects == disconnects && hardware.applyCalls == applies && hardware.resetCalls == resets);
+
+    const SettingsTransfer fourth(24, 30, 60);
+    fourth.deliver(client, link);
+    link.blockConfigurationAck = true;
+    tick(client, 48);
+    CHECK(low.value() == 30 && high.value() == 60);
+    testNow += 5000;
+    tick(client);
+    CHECK(!client.restartRequired() && link.disconnects == disconnects + 1);
+    CHECK(link.configurationGeneration() == 24);
+    link.blockConfigurationAck = false;
+    link.online = true;
+    tick(client);
+    CHECK(link.lastState.generation == 24);
+  }
+
+  link.online = true;
+  FlovaClient reboot(link, provisioning, network, tlsClock, identity, storage,
+                     clock, logger, entropy, hardware);
+  const auto low = reboot.setting<int64_t>("low", 0);
+  const auto high = reboot.setting<int64_t>("high", 0);
+  CHECK(reboot.begin());
+  tick(reboot, 48);
+  CHECK(reboot.ready() && low.value() == 30 && high.value() == 60);
+
+  SettingsTransfer(25, 35, 70, 11).deliver(reboot, link); // system record also changed
+  link.maintenanceReadyNow = true;
+  tick(reboot, 48);
+  CHECK(reboot.restartRequired() && link.maintenanceBegins == 1);
+  CHECK(low.value() == 30 && high.value() == 60 && link.configurationGeneration() == 24);
 }
 
 void seedFailingGeneration(TestStorage& storage) {
@@ -807,6 +1002,10 @@ void verifyOfflineLifecycleReplay() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc == 2 && strcmp(argv[1], "--live-settings") == 0) {
+    verifyLiveSettings();
+    return 0;
+  }
   if (argc == 2 && strcmp(argv[1], "--claim-recovery") == 0)
     return verifyManagedClaimAfterReset() ? 0 : 1;
   verifyLinkReuse();

@@ -4,7 +4,6 @@
 
 #include <FlovaDevice.h>
 #include <FlovaEntropy.h>
-#include <FlovaHardware.h>
 #include <FlovaLinkMessages.h>
 
 namespace flova {
@@ -72,10 +71,10 @@ class FlovaClientLink : public flova::Link {
   virtual bool decodeStoredConfigurationUnit(
       const uint8_t* payload, size_t length,
       flova::config::Unit& output) = 0;
+  // Skip the transport's generation envelope when comparing validated records.
+  virtual uint8_t configurationContentOffset(uint32_t) const { return 0; }
   virtual void setConfigurationGeneration(uint32_t generation) = 0;
   virtual uint32_t configurationGeneration() const = 0;
-  virtual void setHardwareCapabilities(
-      const flova::HardwareCapabilities& capabilities) = 0;
 #if FLOVA_OFFLINE_GUARDRAIL_CAPACITY
   virtual void setDurableGuardrails(bool) {}
 #endif

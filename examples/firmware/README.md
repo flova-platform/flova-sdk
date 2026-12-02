@@ -1,4 +1,4 @@
-# Custom Arduino LED starter
+# Firmware LED starter
 
 Start here for custom ESP32 or ESP8266 firmware. `FlovaEsp32` and
 `FlovaEsp8266` manage setup and reconnection; the sketch owns its pins
@@ -11,8 +11,8 @@ Use `FLOVA_HAS_VALUE` before reading a stream that may have no value yet.
 Build from the repository root:
 
 ```sh
-pio run -e custom-arduino-client-esp32
-pio run -e custom-arduino-client-esp8266
+pio run -e firmware-esp32
+pio run -e firmware-esp8266
 ```
 
 ## Managed setup (current SDK)

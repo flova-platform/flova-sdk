@@ -22,7 +22,7 @@ if [ "$storage_starts" -ne 1 ]; then
   exit 1
 fi
 
-storage_wrappers="packages/flova-esp32/include/FlovaEsp32.h packages/flova-esp32/include/FlovaUniversalEsp32.h packages/flova-esp8266/include/FlovaEsp8266.h packages/flova-esp8266/include/FlovaUniversalEsp8266.h"
+storage_wrappers="packages/flova-esp32/include/FlovaEsp32.h packages/flova-esp8266/include/FlovaEsp8266.h"
 if rg -n -e 'storage_\.begin\(\)|beginStorage\(' $storage_wrappers; then
   echo "error: board facades must delegate private storage startup to FlovaClient" >&2
   exit 1

@@ -33,7 +33,7 @@ The Link guard rejects unbounded schema and allocating codec/configuration hot
 paths. The layer guard keeps platform APIs and legacy runtimes out of the
 portable SDK. The service-ownership guard checks that ESP facades delegate networking,
 servers, GPIO, clocks, and restarts to their owning services. The stack guard consumes PlatformIO `-fstack-usage` output from
-`universal-esp8266` and fails when critical continuation-stack frames grow.
+`firmware-esp8266` and fails when critical continuation-stack frames grow.
 The public-surface guard prevents removed compatibility names and internal
 adapter headers from leaking into normal examples.
 

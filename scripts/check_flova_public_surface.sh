@@ -28,7 +28,7 @@ if rg -n 'FlovaCore\.h|Flova\.h|Flova Device SDK|flova-device-sdk' \
   failed=1
 fi
 
-normal_examples="examples/custom-arduino-client examples/custom-arduino-provisioning examples/datastream-api-esp32 examples/datastream-api-esp8266 examples/universal-esp32 examples/universal-esp8266 examples/custom-board-basic"
+normal_examples="examples/firmware examples/firmware-provisioning examples/datastream-api-esp32 examples/datastream-api-esp8266 examples/board-port-basic"
 if rg -n '#include[[:space:]]*[<"](FlovaConfiguration|FlovaClientLink|FlovaProvisioningAdapter|FlovaWifiProvisioning|FlovaEsp(32|8266)(Provisioning|Services)|adapters/)' $normal_examples; then
   echo "error: internal Flova adapter headers leaked into a normal example" >&2
   failed=1

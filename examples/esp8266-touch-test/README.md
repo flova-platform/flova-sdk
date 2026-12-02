@@ -43,9 +43,7 @@ Engine automation to write the LED, which can produce two toggles or a race.
 After testing the local behavior, re-enable the automation separately to test
 the cloud-controlled path.
 
-This custom example intentionally does not use template pin mappings. The
-sketch owns D1/D2 directly; advanced applications can change those constants
-or replace the hardware behavior entirely.
+The firmware owns D1/D2. Change the pin constants to match your board.
 
 ## OTA-enabled variant
 

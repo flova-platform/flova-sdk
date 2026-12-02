@@ -63,13 +63,6 @@ foreach(mode IN ITEMS production development)
   endif()
   add_test(NAME ${target} COMMAND ${target})
 endforeach()
-add_executable(flova-hardware-test test_flova_hardware.cpp)
-target_include_directories(flova-hardware-test PRIVATE
-  arduino-shim ${PROJECT_SOURCE_DIR}/packages/flova-arduino/include
-  ${PROJECT_SOURCE_DIR}/packages/flova-esp32/include ${PROJECT_SOURCE_DIR}/packages/flova-esp8266/include)
-target_link_libraries(flova-hardware-test PRIVATE flova-core)
-target_compile_definitions(flova-hardware-test PRIVATE FLOVA_OFFLINE_GUARDRAIL_CAPACITY=2)
-add_test(NAME flova-hardware-test COMMAND flova-hardware-test)
 add_test(NAME flova-core-test COMMAND flova-core-test)
 add_test(NAME flova-guardrail-admission-test COMMAND flova-core-test --admission-limits)
 add_test(NAME flova-legacy-command-record-test COMMAND flova-core-test --legacy-command-record)
@@ -81,6 +74,7 @@ add_test(NAME flova-link-session-phases-test COMMAND flova-device-mqtt-test --se
 add_test(NAME flova-configuration-test COMMAND flova-configuration-test)
 add_test(NAME flova-runtime-services-test COMMAND flova-runtime-services-test)
 add_test(NAME flova-lifecycle-test COMMAND flova-lifecycle-test)
+add_test(NAME flova-live-settings-test COMMAND flova-lifecycle-test --live-settings)
 add_test(NAME flova-managed-claim-recovery-test COMMAND flova-lifecycle-test --claim-recovery)
 
 add_executable(flova-linux-test test_flova_linux.cpp)

@@ -17,12 +17,18 @@ OTA enters maintenance, drains output with a five-second deadline, and waits for
 Link closure before allocating its HTTPS session. Failed drain aborts the OTA.
 During installation, local application processing may pause.
 
-Runtime configuration activation retains the final CONFIG_ACK while the transmit
-slot is busy (up to five seconds), then drains it and the WebSocket close before
-requesting a restart. No further configuration or OTA work runs during this
-handoff. A failed send or drain still permits activation of the verified durable
-generation; after restart, CONFIG_REPORTED confirms the active checksum to Engine.
-The transfer ACK alone does not prove that the new configuration is running.
+Runtime configuration keeps the previous A/B bank until a candidate is verified
+and promoted. When only declared setting values change, they are staged in the
+configuration workspace and applied together after promotion. All non-setting
+records must match the running generation byte-for-byte outside their generation
+envelope, and setting keys must remain in place. The device sends CONFIG_ACK and
+then CONFIG_REPORTED on the same
+Link session without resetting hardware. If the handoff cannot use that session,
+the device reports the already-active generation on reconnect, not after a boot.
+
+Other configuration changes drain the final CONFIG_ACK before the existing
+restart and are reported after boot applies them. In both paths the transfer ACK
+alone does not prove that the new configuration is running.
 
 ## Board-owned power down
 

@@ -1,10 +1,10 @@
 [
   {
-    "id": "custom-arduino-client-esp32",
+    "id": "firmware-esp32",
     "name": "LED starter · ESP32",
-    "profile": "custom-arduino-client-esp32",
+    "profile": "firmware-esp32",
     "chip": "ESP32",
-    "source": "examples/custom-arduino-client/src/main.cpp",
+    "source": "examples/firmware/src/main.cpp",
     "requiredStreams": [
       {
         "key": "led",
@@ -16,11 +16,11 @@
     "description": "Wi-Fi setup and reconnection are managed by Flova."
   },
   {
-    "id": "custom-arduino-client-esp8266",
+    "id": "firmware-esp8266",
     "name": "LED starter · ESP8266",
-    "profile": "custom-arduino-client-esp8266",
+    "profile": "firmware-esp8266",
     "chip": "ESP8266",
-    "source": "examples/custom-arduino-client/src/main-esp8266.cpp",
+    "source": "examples/firmware/src/main-esp8266.cpp",
     "requiredStreams": [
       {
         "key": "led",
@@ -32,11 +32,11 @@
     "description": "Wi-Fi setup and reconnection are managed by Flova."
   },
   {
-    "id": "custom-arduino-provisioning-esp32",
+    "id": "firmware-provisioning-esp32",
     "name": "Advanced handoff server · ESP32",
-    "profile": "custom-arduino-provisioning-esp32",
+    "profile": "firmware-provisioning-esp32",
     "chip": "ESP32",
-    "source": "examples/custom-arduino-provisioning/src/main.cpp",
+    "source": "examples/firmware-provisioning/src/main.cpp",
     "requiredStreams": [
       {
         "key": "LED",
@@ -48,11 +48,11 @@
     "description": "Advanced: your application owns Wi-Fi and its handoff server."
   },
   {
-    "id": "custom-arduino-provisioning-esp8266",
+    "id": "firmware-provisioning-esp8266",
     "name": "Advanced handoff server · ESP8266",
-    "profile": "custom-arduino-provisioning-esp8266",
+    "profile": "firmware-provisioning-esp8266",
     "chip": "ESP8266",
-    "source": "examples/custom-arduino-provisioning/src/main-esp8266.cpp",
+    "source": "examples/firmware-provisioning/src/main-esp8266.cpp",
     "requiredStreams": [
       {
         "key": "LED",
@@ -128,29 +128,9 @@
     "description": "Wi-Fi setup and reconnection are managed by Flova."
   },
   {
-    "id": "universal-esp32",
-    "name": "Universal · ESP32",
-    "profile": "universal-esp32",
-    "chip": "ESP32",
-    "source": "examples/universal-esp32/src/main.cpp",
-    "requiredStreams": [],
-    "managedSetup": true,
-    "description": "Wi-Fi setup and reconnection are managed by Flova."
-  },
-  {
-    "id": "universal-esp8266",
-    "name": "Universal · ESP8266",
-    "profile": "universal-esp8266",
-    "chip": "ESP8266",
-    "source": "examples/universal-esp8266/src/main.cpp",
-    "requiredStreams": [],
-    "managedSetup": true,
-    "description": "Wi-Fi setup and reconnection are managed by Flova."
-  },
-  {
     "id": "wifi-recovery-button-esp32",
     "name": "Wi-Fi recovery (button) · ESP32",
-    "profile": "custom-arduino-client-esp32",
+    "profile": "firmware-esp32",
     "chip": "ESP32",
     "source": "examples/wifi-recovery-button-esp32/src/main.cpp",
     "requiredStreams": [
@@ -166,7 +146,7 @@
   {
     "id": "wifi-recovery-button-esp8266",
     "name": "Wi-Fi recovery (button) · ESP8266",
-    "profile": "custom-arduino-client-esp8266",
+    "profile": "firmware-esp8266",
     "chip": "ESP8266",
     "source": "examples/wifi-recovery-button-esp8266/src/main.cpp",
     "requiredStreams": [
@@ -182,7 +162,7 @@
   {
     "id": "wifi-recovery-serial-esp32",
     "name": "Wi-Fi recovery (serial) · ESP32",
-    "profile": "custom-arduino-client-esp32",
+    "profile": "firmware-esp32",
     "chip": "ESP32",
     "source": "examples/wifi-recovery-serial-esp32/src/main.cpp",
     "requiredStreams": [
@@ -198,7 +178,7 @@
   {
     "id": "wifi-recovery-serial-esp8266",
     "name": "Wi-Fi recovery (serial) · ESP8266",
-    "profile": "custom-arduino-client-esp8266",
+    "profile": "firmware-esp8266",
     "chip": "ESP8266",
     "source": "examples/wifi-recovery-serial-esp8266/src/main.cpp",
     "requiredStreams": [
@@ -214,7 +194,7 @@
   {
     "id": "simulated-sensor-esp32",
     "name": "Simulated temperature · ESP32",
-    "profile": "custom-arduino-client-esp32",
+    "profile": "firmware-esp32",
     "chip": "ESP32",
     "source": "examples/simulated-sensor-esp32/src/main.cpp",
     "requiredStreams": [
@@ -231,7 +211,7 @@
   {
     "id": "sensor-history-esp32",
     "name": "Sensor persistence and history · ESP32",
-    "profile": "custom-arduino-client-esp32",
+    "profile": "firmware-esp32",
     "chip": "ESP32",
     "source": "examples/sensor-history-esp32/src/main.cpp",
     "requiredStreams": [
@@ -248,7 +228,7 @@
   {
     "id": "simulated-sensor-esp8266",
     "name": "Simulated temperature · ESP8266",
-    "profile": "custom-arduino-client-esp8266",
+    "profile": "firmware-esp8266",
     "chip": "ESP8266",
     "source": "examples/simulated-sensor-esp8266/src/main.cpp",
     "requiredStreams": [
@@ -265,7 +245,7 @@
   {
     "id": "sensor-history-esp8266",
     "name": "Sensor persistence and history · ESP8266",
-    "profile": "custom-arduino-client-esp8266",
+    "profile": "firmware-esp8266",
     "chip": "ESP8266",
     "source": "examples/sensor-history-esp8266/src/main.cpp",
     "requiredStreams": [
