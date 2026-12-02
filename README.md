@@ -18,10 +18,10 @@
       <td colspan="2" align="center">
         <p>
           <a href="README_FA.md">فارسی</a> ·
-          <a href="https://docs.flova.ir/en/docs/sdk/overview">Documentation</a> ·
-          <a href="https://docs.flova.ir/en/docs/sdk/first-sketch/">Tutorial</a> ·
-          <a href="https://docs.flova.ir/en/docs/sdk/install">Installation</a> ·
-          <a href="https://docs.flova.ir/en/docs/sdk/reference">API Reference</a> ·
+          <a href="https://docs.flova-cloud.xyz/en/docs/sdk/overview">Documentation</a> ·
+          <a href="https://docs.flova-cloud.xyz/en/docs/sdk/first-sketch/">Tutorial</a> ·
+          <a href="https://docs.flova-cloud.xyz/en/docs/sdk/install">Installation</a> ·
+          <a href="https://docs.flova-cloud.xyz/en/docs/sdk/reference">API Reference</a> ·
           <a href="https://github.com/flova-platform/flova-sdk/tags">SDK Versions</a>
         </p>
       </td>
@@ -59,7 +59,7 @@
   </table>
 </div>
 
-FlovaSDK is the official embedded C++ SDK for connecting ESP32, ESP8266, Linux, and custom C++ devices to the [Flova](https://flova.ir) platform.
+FlovaSDK is the official embedded C++ SDK for connecting ESP32, ESP8266, Linux, and custom C++ devices to the [Flova](https://flova-cloud.xyz) platform.
 
 It provides a simple interface for device provisioning, configuration, typed datastreams, and communication with Flova.
 
@@ -80,7 +80,7 @@ Install `FlovaSDK` through the Library Manager.
 
 **Linux and custom boards**
 
-See the [Installation Guide](https://docs.flova.ir/en/docs/sdk/install).
+See the [Installation Guide](https://docs.flova-cloud.xyz/en/docs/sdk/install).
 
 ## Usage
 
@@ -110,7 +110,7 @@ Create the matching writable datastream in your Flova device template before usi
 
 ## Documentation
 
-For detailed guides, API references, examples, supported platforms, and advanced usage, visit the [Flova Documentation](https://docs.flova.ir/).
+For detailed guides, API references, examples, supported platforms, and advanced usage, visit the [Flova Documentation](https://docs.flova-cloud.xyz/).
 
 ## License
 
