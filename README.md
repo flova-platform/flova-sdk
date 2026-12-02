@@ -65,16 +65,13 @@ It provides a simple interface for device provisioning, configuration, typed dat
 
 ## Installation
 
-These examples target FlovaSDK `0.6.2`. If your library manager does not offer
-that version, see the [source installation instructions](https://docs.flova-cloud.xyz/en/docs/sdk/install#install-from-source).
-
 **PlatformIO**
 
 Add FlovaSDK to your `platformio.ini`:
 
 ```ini
 lib_deps =
-    flova-platform/FlovaSDK@^0.6.2
+    flova-platform/FlovaSDK
 ```
 
 **Arduino IDE**
