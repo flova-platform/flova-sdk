@@ -770,6 +770,13 @@ class Device {
           (unit.data.safety.hasMinimum && !descriptor.hasSafetyMinimum) ||
           (unit.data.safety.hasMaximum && !descriptor.hasSafetyMaximum) ||
           !writeDescriptor(slot, descriptor)) return false;
+#if FLOVA_STREAM_DESCRIPTORS_IN_STORAGE
+      // Publish to the write path only after the descriptor update succeeds.
+      current->safetyMinimum = descriptor.safetyMinimum;
+      current->safetyMaximum = descriptor.safetyMaximum;
+      current->hasSafetyMinimum = descriptor.hasSafetyMinimum;
+      current->hasSafetyMaximum = descriptor.hasSafetyMaximum;
+#endif
       current->safetyPolicy = policy;
       return true;
     }
@@ -1092,13 +1099,23 @@ class Device {
     bool persistenceStored : 1;
     WriteHandlerKind writeKind : 5;
     uint8_t safetyPolicy : 3;
+#if FLOVA_STREAM_DESCRIPTORS_IN_STORAGE
+    bool hasSafetyMinimum : 1;
+    bool hasSafetyMaximum : 1;
+    NumericBound safetyMinimum;
+    NumericBound safetyMaximum;
+#endif
     Scheduling scheduling = Scheduling::Disabled;
     State() : valueType(ValueType::Text), mode(Mode::State),
         offline(OfflinePolicy::KeepLatest), persistence(PersistencePolicy::None),
         origin(Origin::Unknown), quality(Quality::Stale), hasValue(false),
         dirty(false), restorePending(false), persistenceDirty(false),
         persistenceStored(false), writeKind(WriteHandlerKind::None),
-        safetyPolicy(0) {}
+        safetyPolicy(0)
+#if FLOVA_STREAM_DESCRIPTORS_IN_STORAGE
+        , hasSafetyMinimum(false), hasSafetyMaximum(false)
+#endif
+    {}
   };
 #if FLOVA_OFFLINE_GUARDRAIL_CAPACITY
   static constexpr uint32_t kGuardrailMaximumMs = 3600000;
@@ -1890,16 +1907,19 @@ class Device {
     return true;
   }
 
-  bool safe(const State& state, const Value& value) {
+  bool safe(const State& state, const Value& value) const {
     if (!state.safetyPolicy || state.safetyPolicy >= 4 || value.type == ValueType::Text) return true;
     if (value.type == ValueType::Boolean) return false;
-    const Descriptor* descriptor = descriptorFor(static_cast<size_t>(&state - states_));
-    if (!descriptor) return false;
-    if ((state.safetyPolicy == 1 || state.safetyPolicy == 3) && descriptor->hasSafetyMinimum) {
-      if (descriptor->safetyMinimum.compare(value) < 0) return false;
+#if FLOVA_STREAM_DESCRIPTORS_IN_STORAGE
+    const auto& bounds = state;
+#else
+    const auto& bounds = descriptors_[static_cast<size_t>(&state - states_)];
+#endif
+    if ((state.safetyPolicy == 1 || state.safetyPolicy == 3) && bounds.hasSafetyMinimum) {
+      if (bounds.safetyMinimum.compare(value) < 0) return false;
     }
-    if ((state.safetyPolicy == 2 || state.safetyPolicy == 3) && descriptor->hasSafetyMaximum) {
-      if (descriptor->safetyMaximum.compare(value) > 0) return false;
+    if ((state.safetyPolicy == 2 || state.safetyPolicy == 3) && bounds.hasSafetyMaximum) {
+      if (bounds.safetyMaximum.compare(value) > 0) return false;
     }
     return true;
   }

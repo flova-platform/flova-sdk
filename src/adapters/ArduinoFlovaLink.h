@@ -33,7 +33,7 @@ class ArduinoFlovaLink : public FlovaClientLink {
     });
   }
 
-  void pollBootstrap() { serviceTransport(); }
+  void pollBootstrap() { pollSession(); }
   bool applicationPaused() const override { return maintenance_ || handshakePaused_; }
   bool maintenanceActive() const override { return maintenance_; }
   void setHandshakeHandlers(bool (*enter)(void*), bool (*leave)(void*), void* context) override {
@@ -44,7 +44,7 @@ class ArduinoFlovaLink : public FlovaClientLink {
     transport_.beginDrain();
   }
   bool maintenanceReady() override {
-    transport_.loop();
+    pollSession();
     if (!transport_.drainComplete()) return false;
     resetPendingRecords();
     return true;
@@ -231,9 +231,7 @@ class ArduinoFlovaLink : public FlovaClientLink {
 
   void disconnect() {
     transport_.disconnect();
-    pendingHeartbeatId_ = 0;
-    pendingHeartbeatAt_ = 0;
-    leaveHandshake();
+    finishSession();
   }
 
   bool begin() override {
@@ -292,30 +290,21 @@ class ArduinoFlovaLink : public FlovaClientLink {
   }
 
   void poll() override {
-    if (maintenance_) { transport_.loop(); return; }
+    if (maintenance_) { pollSession(); return; }
     if (!connectionAllowed_) {
       disconnect();
-      bound_ = false;
       return;
     }
-    serviceTransport();
-    if (!transport_.connected()) {
-      // An acknowledgement can only arrive on the session that sent it.
-      pendingHeartbeatId_ = 0;
-      pendingHeartbeatAt_ = 0;
-    } else {
-      reconnectBackoff_.reset();
-    }
+    pollSession();
+    if (transport_.connected()) reconnectBackoff_.reset();
     if (heartbeatAckSupported_ && pendingHeartbeatId_ &&
         millis() - pendingHeartbeatAt_ >= kHeartbeatAckTimeoutMs) {
       FLOVA_SERIAL_PRINTLN_WARN("[flova] Link heartbeat acknowledgement timed out");
       disconnect();
-      bound_ = false;
       nextReconnectAt_ = millis();
     }
     if (!transport_.connected() && !transport_.connectionInProgress() &&
         static_cast<int32_t>(millis() - nextReconnectAt_) >= 0) {
-      bound_ = false;
       ++connectionAttempts_;
       startSession(Attempt::Reconnect, [this] { return transport_.connect(); });
       nextReconnectAt_ = millis() + reconnectBackoff_.next(static_cast<uint8_t>(messageNonce_));
@@ -423,6 +412,19 @@ class ArduinoFlovaLink : public FlovaClientLink {
   void noteFailedAttempt() {
     ++connectionFailures_;
     transport_.takeConnectionAttemptFailure();
+    finishSession();
+  }
+
+  void clearPendingHeartbeat() {
+    pendingHeartbeatId_ = 0;
+    pendingHeartbeatAt_ = 0;
+  }
+
+  void finishSession() {
+    // Received records remain readable until the drain completes or the next
+    // attempt takes ownership. Inbound callbacks borrow their workspace.
+    clearPendingHeartbeat();
+    bound_ = false;
     leaveHandshake();
   }
 
@@ -448,15 +450,19 @@ class ArduinoFlovaLink : public FlovaClientLink {
       connectionAllowed_ = false;
     }
   }
-  void serviceTransport() {
-    auto phase = ArduinoDeviceLink::WorkspacePhase::Idle;
-    if (handshakePaused_) phase = transport_.pollWorkspacePhase();
-    else transport_.loop();
+  void pollSession() {
+    using Phase = ArduinoDeviceLink::WorkspacePhase;
+    const auto phase = transport_.pollWorkspacePhase();
     if (transport_.takeConnectionAttemptFailure()) ++connectionFailures_;
-    if (!handshakePaused_ || phase == ArduinoDeviceLink::WorkspacePhase::TlsOpening) return;
-    if (phase == ArduinoDeviceLink::WorkspacePhase::LinkWork && !pendingRecords_.create()) {
+    if (phase == Phase::Idle) {
+      finishSession();
+      return;
+    }
+    if (!handshakePaused_ || phase == Phase::TlsOpening) return;
+    if (!pendingRecords_.create()) {
       resourceUnavailable_ = true;
-      transport_.disconnect();
+      disconnect();
+      return;
     }
     leaveHandshake();
   }
@@ -628,8 +634,7 @@ class ArduinoFlovaLink : public FlovaClientLink {
         pendingHeartbeatId_ &&
         inbound.body.acknowledgement.acknowledgedMessageId ==
             pendingHeartbeatId_) {
-      pendingHeartbeatId_ = 0;
-      pendingHeartbeatAt_ = 0;
+      clearPendingHeartbeat();
       heartbeatAckSupported_ = true;
       return;
     }
