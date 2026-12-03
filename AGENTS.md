@@ -79,12 +79,10 @@ Code and immutable constants may remain in target-appropriate flash/ROM;
 RAM-only does not mean loading the whole firmware image into RAM. Firmware
 installation/OTA writes are separate explicitly enabled lifecycle operations.
 
-**Known gap:** current ESP8266 storage-backed descriptors use a two-entry
-cache. Safety validation can still read storage when the working set exceeds
-the cache or key lookups evict its entries. Other boot/configuration paths
-also depend on storage. Preserve their safety and
-durability semantics until separately redesigned and tested; do not claim that
-editing these instructions implements a RAM-only profile.
+**Known gap:** ESP8266 storage-backed descriptors use a two-entry cache for
+key and metadata lookups. Writes through resolved datastream handles check
+resident numeric safety limits. Key lookups and other storage-backed paths
+still need separate verification before claiming a RAM-only profile.
 
 ## Runtime and C++ quality
 
@@ -176,8 +174,8 @@ git diff --check
 
 For storage/default changes, test disabled-backend operation counts, explicit
 opt-in, unavailable-durability rejection, full queues, failed writes, dirty-age
-deadlines, and interrupted recovery as applicable. Test alternating streams to
-expose descriptor-cache I/O. Validate optional-feature exclusion and exported
+deadlines, and interrupted recovery as applicable. Test writes across more streams than the descriptor cache can hold,
+and count storage I/O from key lookups separately. Validate optional-feature exclusion and exported
 SDK builds when their contracts change. Documentation-only changes need link,
 consistency, and whitespace checks, not firmware builds.
 

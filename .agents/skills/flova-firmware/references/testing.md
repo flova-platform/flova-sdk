@@ -176,10 +176,10 @@ For affected paths, prove:
 - full storage and interrupted durable writes/promotion/checkpoints preserve
   the required recovery and acknowledgement guarantees.
 
-The current ESP8266 descriptor cache is a known exception, not evidence that
-zero-I/O acceptance passes. Record observed operation counts and the exception;
-do not weaken assertions or claim an unimplemented RAM-first redesign. New
-RAM-first paths must have regression tests enforcing their contract.
+Exercise resolved numeric writes across more streams than the ESP8266
+descriptor cache holds. Count key-based lookup I/O separately. The cache
+can still read storage for keys and cold metadata. New RAM-first paths
+must have regression tests enforcing their contract.
 
 On hardware, record storage operation latency, maximum loop gap, deadline
 misses, and watchdog behavior under normal/nearly-full storage, maintenance,

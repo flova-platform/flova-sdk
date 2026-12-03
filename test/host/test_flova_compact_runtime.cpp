@@ -214,8 +214,11 @@ static void verifyAlternatingSafetyChecks() {
   auto first = device.datastream<int64_t>(key);
   keyFor(1, key);
   auto second = device.datastream<int64_t>(key);
+  keyFor(2, key);
+  auto third = device.datastream<int64_t>(key);
   CHECK(first.tryOnWrite(writeInteger));
   CHECK(second.tryOnWrite(writeInteger));
+  CHECK(third.tryOnWrite(writeInteger));
   CHECK(device.begin());
 
   flova::config::Unit unit;
@@ -229,6 +232,9 @@ static void verifyAlternatingSafetyChecks() {
   unit.data.safety.datastreamId = 2;
   unit.data.safety.minimum.data.integer = 100;
   CHECK(device.applyConfigurationUnit(unit));
+  unit.data.safety.datastreamId = 3;
+  unit.data.safety.minimum.data.integer = INT64_MAX - 100;
+  CHECK(device.applyConfigurationUnit(unit));
 
   const unsigned reads = storage.reads;
   const unsigned writes = storage.writes;
@@ -236,15 +242,14 @@ static void verifyAlternatingSafetyChecks() {
   for (int64_t offset = 0; offset < 100; ++offset) {
     CHECK(first.write(10 + offset).accepted());
     CHECK(second.write(100 + offset).accepted());
+    CHECK(third.write(INT64_MAX - offset).accepted());
   }
-  if (storage.reads != reads)
-    std::fprintf(stderr, "100 alternating numeric safety checks per stream used %u reads\n",
-                 storage.reads - reads);
   CHECK(storage.reads == reads);
   CHECK(storage.writes == writes);
   CHECK(!first.write(9).accepted());
   CHECK(!second.write(99).accepted());
-  CHECK(hardwareWrites == calls + 200);
+  CHECK(!third.write(INT64_MAX - 101).accepted());
+  CHECK(hardwareWrites == calls + 300);
   CHECK(storage.reads == reads);
 }
 
@@ -322,6 +327,8 @@ int main() {
   CHECK(!number.write(9).accepted() && hardwareWrites == before);
   keyFor(2, key); CHECK(safety.datastream<bool>(key).valid());
   safetyStorage.failRead = true;
-  CHECK(!number.write(11).accepted() && hardwareWrites == before);
-  CHECK(number.value() == 10);
+  const unsigned readsAfterEviction = safetyStorage.reads;
+  CHECK(!number.write(9).accepted() && hardwareWrites == before);
+  CHECK(number.write(11).accepted() && hardwareWrites == before + 1);
+  CHECK(number.value() == 11 && safetyStorage.reads == readsAfterEviction);
 }

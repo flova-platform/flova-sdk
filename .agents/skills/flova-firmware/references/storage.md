@@ -136,12 +136,11 @@ operation counts and semantics, not flash timing or physical endurance.
 
 ## Existing exception and future changes
 
-Current ESP8266 storage-backed descriptors have a two-entry cache. Two warmed
-resolved streams can alternate safety checks without reads. Larger working sets
-and key lookups can still force reads. Preserve fail-closed safety,
-registration, handle, and ACK semantics until a separate redesign is verified;
-do not claim zero-I/O acceptance or copy this design into new hot paths merely
-because it already exists. Follow the repository memory rules and executable resource checks.
+ESP8266 storage-backed descriptors have a two-entry cache for key and
+metadata lookups. Numeric safety limits for resolved writes are resident
+after configuration applies successfully. Key lookups can still read storage.
+Preserve fail-closed safety, registration, handle, and ACK semantics, and
+follow the repository memory rules and executable resource checks.
 Existing storage-dependent boot/configuration paths also do not establish a
 working RAM-only default. These rules define the desired contract, not an
 implemented feature flag or permission to disable durability checks in place.
