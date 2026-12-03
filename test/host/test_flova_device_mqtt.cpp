@@ -176,8 +176,17 @@ static bool verifyComposedBootstrapPhases(Entropy& entropy) {
   broker.sendFrame(0x07, 1, committed, cbor_encode_bootstrap_committed);
   for (unsigned i = 0; i < 32; ++i) link.pollBootstrap();
   FlovaLinkBootstrapCommitted result = {};
-  return link.takeBootstrapCommitted(result) && result.generation == 7 &&
-         !link.takeBootstrapCommitted(result);
+  if (!link.takeBootstrapCommitted(result) || result.generation != 7 ||
+      link.takeBootstrapCommitted(result)) return false;
+
+  link.disconnect();
+  broker.slowOpen = true;
+  if (!start() || !link.applicationPaused() || hooks.pause != 4) return false;
+  link.beginMaintenance();
+  if (!link.maintenanceReady() || !broker.linkClosed() || hooks.resume != 4 ||
+      !link.maintenanceActive() || !link.applicationPaused()) return false;
+  link.endMaintenance();
+  return !link.applicationPaused();
 }
 
 static bool verifyHeartbeatAcrossReconnect(Entropy& entropy) {
