@@ -207,10 +207,30 @@ class TestLink final : public FlovaClientLink {
     customAck = 0;
     return true;
   }
-  bool takeOtaOffer(FlovaLinkOtaOffer&) override { return false; }
-  bool publishOtaReport(const FlovaLinkOtaReport&) override { return true; }
+  bool takeOtaOffer(FlovaLinkOtaOffer& offer) override {
+    if (!otaOffer.installId.present) return false;
+    offer = otaOffer;
+    otaOffer = {};
+    return true;
+  }
+  bool publishOtaReport(const FlovaLinkOtaReport& report) override {
+    otaReports.push_back(report);
+    return true;
+  }
+  uint32_t otaMaxImageBytes() const override { return 1024; }
   flova::OtaInstallResult installOta(const FlovaLinkOtaOffer&) override {
-    return flova::OtaInstallResult::DownloadFailed;
+    ++otaSyncInstalls;
+    return otaResult;
+  }
+  bool beginOtaInstall(const FlovaLinkOtaOffer&) override {
+    ++otaAsyncStarts;
+    return otaAsync;
+  }
+  bool otaInstallInProgress() const override { return otaWorkerRunning; }
+  bool takeOtaInstallResult(flova::OtaInstallResult& result) override {
+    ++otaResultsTaken;
+    result = otaResult;
+    return true;
   }
   bool decodeStoredConfigurationUnit(
       const uint8_t* payload, size_t length, flova::config::Unit& output) override {
@@ -313,6 +333,14 @@ class TestLink final : public FlovaClientLink {
   uint64_t customAck = 0;
   std::vector<FlovaLinkLogEvent> customReports;
   std::vector<FlovaLinkLifecycleReport> logReports;
+  FlovaLinkOtaOffer otaOffer = {};
+  std::vector<FlovaLinkOtaReport> otaReports;
+  flova::OtaInstallResult otaResult = flova::OtaInstallResult::DownloadFailed;
+  bool otaAsync = false;
+  bool otaWorkerRunning = false;
+  unsigned otaAsyncStarts = 0;
+  unsigned otaSyncInstalls = 0;
+  unsigned otaResultsTaken = 0;
   bool maintenance = false;
   bool handshakePaused = false;
   bool maintenanceReadyNow = false;
@@ -793,6 +821,85 @@ void verifyNetworkSetup() {
   assert(storage.records == original);
 }
 
+void verifyOtaInstall(bool async, bool drainFailed, flova::OtaInstallResult result,
+                      bool checkpointFailed = false) {
+  TestStorage storage;
+  seedRuntimeConfiguration(storage);
+  TestLink link;
+  TestClock clock; TestLogger logger; TestEntropy entropy; TestIdentity identity;
+  TestNetwork network; TestTlsClock tlsClock; TestProvisioning provisioning;
+  TestHardware hardware;
+  network.online = tlsClock.clockReady = link.online = true;
+  FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
+                     clock, logger, entropy, hardware);
+  client.setOtaEnabled(true);
+  flova::Datastream<float> checkpoint;
+  if (checkpointFailed) {
+    checkpoint = client.datastream<float>("checkpoint");
+    CHECK(checkpoint.tryPersist(flova::PersistencePolicy::Deferred));
+  }
+  CHECK(client.begin(true));
+  for (unsigned i = 0; i < 128 && !client.runtimeReady(); ++i) client.run();
+  CHECK(client.runtimeReady());
+
+  if (checkpointFailed) {
+    storage.failedWriteKey = "dsid:1";
+    CHECK(checkpoint.report(1.0f).accepted());
+  }
+
+  link.otaAsync = async;
+  link.otaWorkerRunning = async;
+  link.otaResult = result;
+  link.otaOffer.installId.present = link.otaOffer.releaseId.present = true;
+  link.otaOffer.sizeBytes = 512;
+  strcpy(link.otaOffer.url, "https://example.test/firmware.bin");
+  strcpy(link.otaOffer.version, "0.0.1-test");
+  client.run();
+  if (checkpointFailed) {
+    CHECK(link.maintenanceBegins == 0 && link.otaReports.size() == 1);
+    CHECK(link.otaReports.front().status == FlovaLinkResultStatus::Accepted);
+    CHECK(storage.records.count("ota_pending") == 0);
+    client.run();
+    CHECK(link.otaReports.size() == 2);
+    CHECK(strcmp(link.otaReports.back().errorCode, "maintenance_checkpoint_failed") == 0);
+    return;
+  }
+  CHECK(link.maintenanceBegins == 1 && link.otaReports.size() == 1);
+  CHECK(link.otaReports.front().status == FlovaLinkResultStatus::Accepted);
+  CHECK(storage.records.count("ota_pending") == 1);
+
+  client.run();
+  CHECK(link.otaAsyncStarts == 0);
+  link.maintenanceReadyNow = true;
+  link.maintenanceFailedNow = drainFailed;
+  client.run();
+  CHECK(link.otaAsyncStarts == (drainFailed ? 0u : 1u));
+
+  if (async && !drainFailed) {
+    CHECK(client.prepareForPowerDown() == FlovaPowerDownStatus::Busy);
+    client.run();
+    CHECK(link.otaResultsTaken == 0 && link.maintenanceEnds == 0);
+    link.otaWorkerRunning = false;
+    client.run();
+  }
+  CHECK(link.maintenanceEnds == 1);
+  CHECK(link.otaResultsTaken == (async && !drainFailed ? 1u : 0u));
+  CHECK(link.otaSyncInstalls == (!async && !drainFailed ? 1u : 0u));
+
+  const bool installed = !drainFailed && result == flova::OtaInstallResult::Installed;
+  CHECK(storage.records.count("ota_pending") == (installed ? 1u : 0u));
+  if (installed) {
+    CHECK(client.restartReason() == FlovaRestartReason::OtaActivation);
+    CHECK(client.lifecycle() == FlovaLifecycle::RestartRequired);
+  } else {
+    client.run();
+    CHECK(link.otaReports.size() == 2);
+    CHECK(link.otaReports.back().status == FlovaLinkResultStatus::Error);
+  }
+  client.run();
+  CHECK(link.maintenanceEnds == 1);
+}
+
 void verifyPowerDownPreparation() {
   TestStorage storage;
   seedRuntimeConfiguration(storage);
@@ -1070,6 +1177,11 @@ int main(int argc, char** argv) {
   }
   if (argc == 2 && strcmp(argv[1], "--claim-recovery") == 0)
     return verifyManagedClaimAfterReset() ? 0 : 1;
+  verifyOtaInstall(true, false, flova::OtaInstallResult::Installed);
+  verifyOtaInstall(true, false, flova::OtaInstallResult::HashMismatch);
+  verifyOtaInstall(false, false, flova::OtaInstallResult::Installed);
+  verifyOtaInstall(true, true, flova::OtaInstallResult::Installed);
+  verifyOtaInstall(true, false, flova::OtaInstallResult::Installed, true);
   verifyLinkReuse();
   verifyApplyRollback(false);
   verifyApplyRollback(true);

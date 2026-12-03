@@ -389,7 +389,7 @@ class FlovaClient {
         }
         return;
       }
-      if (otaDraining_) { finishOta(); return; }
+      if (otaActive()) { serviceOtaInstall(); return; }
       if (networkSetupDraining_) {
         device_.run(); // Poll the bounded transport maintenance drain.
         if (!link_.maintenanceReady()) return;
@@ -430,7 +430,7 @@ class FlovaClient {
       drainConfiguration(false);
       if (configurationActivation_.pending()) return;
       processOta();
-      if (otaDraining_) return;
+      if (otaActive()) return;
       serviceOtaBoot();
       reportRuntimeStatus();
     }
@@ -443,7 +443,7 @@ class FlovaClient {
         configurationMemory_ || configurationTransferActive_ ||
         configurationWork_.mode != ConfigurationWorkMode::None ||
         configurationActivation_.restartPending() || configurationActivation_.livePending() ||
-        otaDraining_ || otaInstallPending_ ||
+        otaActive() ||
         otaResultPending_ || factoryResetRequestedAt_ || powerDownDraining_ ||
         powerDownReady_ || device_.commandResultsPending()) return false;
     setLastError("");
@@ -507,7 +507,7 @@ class FlovaClient {
     if (!powerDownDraining_) {
       if (networkSetup_ || !ready() || configurationMemory_ || configurationTransferActive_ ||
           configurationWork_.mode != ConfigurationWorkMode::None ||
-          configurationActivation_.restartPending() || configurationActivation_.livePending() || otaDraining_ ||
+          configurationActivation_.restartPending() || configurationActivation_.livePending() || otaActive() ||
           otaResultPending_ || factoryResetRequestedAt_)
         return FlovaPowerDownStatus::Busy;
       // Maintenance pauses application work and uses the existing bounded
@@ -709,7 +709,6 @@ class FlovaClient {
   bool logEventAttempted_ = false;
 
   flova::ConfigurationActivation configurationActivation_;
-  bool otaDraining_ = false;
   bool powerDownDraining_ = false;
   bool powerDownReady_ = false;
   flova::RetryBackoff bootstrapBackoff_;
@@ -1744,10 +1743,18 @@ class FlovaClient {
   void setValidatedDatastreamId(size_t index, DatastreamId id) {
     memcpy(validationWorkspace() + index * sizeof(id), &id, sizeof(id));
   }
+  bool otaActive() const { return otaInstallPhase_ != OtaInstallPhase::Idle; }
+
+  void clearOtaPendingRecord() {
+    storage_.remove("ota_pending");
+    otaPendingRecordValid_ = false;
+  }
+
   void processOta() {
     if (configurationMemory_ || link_.applicationPaused()) return;
-    if (otaResultPending_ && link_.connected()) {
-      if (link_.publishOtaReport(otaResult_)) otaResultPending_ = false;
+    if (otaResultPending_) {
+      if (link_.connected() && link_.publishOtaReport(otaResult_))
+        otaResultPending_ = false;
       return;
     }
     if (!link_.takeOtaOffer(otaOfferWorkspace_)) return;
@@ -1804,6 +1811,7 @@ class FlovaClient {
     decltype(otaPendingRecord_) verified = {};
     if (!storage_.read("ota_pending", &verified, sizeof(verified)) ||
         memcmp(&verified, &otaPendingRecord_, sizeof(verified)) != 0) {
+      clearOtaPendingRecord();
       otaResult_.status = FlovaLinkResultStatus::Error;
       strncpy(otaResult_.errorCode, "storage_verify_failed", sizeof(otaResult_.errorCode) - 1);
       otaResultPending_ = true;
@@ -1816,44 +1824,40 @@ class FlovaClient {
     accepted.status = FlovaLinkResultStatus::Accepted;
     strncpy(accepted.errorCode, "ok", sizeof(accepted.errorCode) - 1);
     if (!link_.publishOtaReport(accepted)) {
-      storage_.remove("ota_pending");
-      otaPendingRecordValid_ = false;
+      clearOtaPendingRecord();
       return;
     }
     if (!device_.flushPersistence()) {
+      clearOtaPendingRecord();
       otaResult_.status = FlovaLinkResultStatus::Error;
       copy(otaResult_.errorCode, "maintenance_checkpoint_failed");
       otaResultPending_ = true;
       return;
     }
-    otaDraining_ = true;
+    otaInstallPhase_ = OtaInstallPhase::Draining;
     link_.beginMaintenance();
   }
 
-  void finishOta() {
-    if (!link_.maintenanceReady()) return;
-    if (otaDraining_) {
-      otaDraining_ = false;
-      if (!link_.maintenanceFailed() && link_.beginOtaInstall(otaOfferWorkspace_)) {
-        otaInstallPending_ = true;
-        return;
-      }
-    }
-    if (otaInstallPending_) {
+  void serviceOtaInstall() {
+    if (otaInstallPhase_ == OtaInstallPhase::Installing) {
       if (link_.otaInstallInProgress()) return;
       flova::OtaInstallResult result = flova::OtaInstallResult::DownloadFailed;
-      if (!link_.takeOtaInstallResult(result)) return;
-      otaInstallPending_ = false;
-      finishOtaResult(result);
+      if (link_.takeOtaInstallResult(result)) finishOtaResult(result);
       return;
     }
-    const flova::OtaInstallResult result = link_.maintenanceFailed()
-        ? flova::OtaInstallResult::DownloadFailed
-        : link_.installOta(otaOfferWorkspace_);
-    finishOtaResult(result);
+
+    if (!link_.maintenanceReady()) return;
+    if (link_.maintenanceFailed()) {
+      finishOtaResult(flova::OtaInstallResult::DownloadFailed);
+    } else if (link_.beginOtaInstall(otaOfferWorkspace_)) {
+      otaInstallPhase_ = OtaInstallPhase::Installing;
+    } else {
+      finishOtaResult(link_.installOta(otaOfferWorkspace_));
+    }
   }
 
   void finishOtaResult(const flova::OtaInstallResult result) {
+    otaInstallPhase_ = OtaInstallPhase::Idle;
     link_.endMaintenance();
     if (result == flova::OtaInstallResult::Installed) {
       requestRestart(FlovaRestartReason::OtaActivation);
@@ -1868,8 +1872,7 @@ class FlovaClient {
                                         ? "resource_unavailable"
                                         : "ota_download_failed";
     strncpy(otaResult_.errorCode, error, sizeof(otaResult_.errorCode) - 1);
-    storage_.remove("ota_pending");
-    otaPendingRecordValid_ = false;
+    clearOtaPendingRecord();
     otaResultPending_ = true;
   }
 
@@ -1898,8 +1901,7 @@ class FlovaClient {
         strncpy(otaResult_.errorCode, "ota_activation_failed",
                 sizeof(otaResult_.errorCode) - 1);
         if (!link_.publishOtaReport(otaResult_)) return;
-        storage_.remove("ota_pending");
-        otaPendingRecordValid_ = false;
+        clearOtaPendingRecord();
         otaActivationFailurePending_ = false;
       }
       if (activeConfigurationGeneration_ && !publishActiveConfiguration()) return;
@@ -2238,7 +2240,8 @@ class FlovaClient {
   FlovaLinkOtaReport otaResult_ = {};
   FlovaLinkOtaOffer otaOfferWorkspace_ = {};
   bool otaResultPending_ = false;
-  bool otaInstallPending_ = false;
+  enum class OtaInstallPhase : uint8_t { Idle, Draining, Installing };
+  OtaInstallPhase otaInstallPhase_ = OtaInstallPhase::Idle;
   bool otaEnabled_ = false;
   FlovaOtaPendingRecord otaPendingRecord_ = {};
   bool otaPendingRecordValid_ = false;

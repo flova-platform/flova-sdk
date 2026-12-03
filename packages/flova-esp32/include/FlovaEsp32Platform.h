@@ -29,7 +29,7 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
     // The worker finishes TLS using its own deadlines. Never destroy its
     // client or storage from another task.
     while (linkTask_ && !exited_.load()) delay(1);
-    while (otaTask_ && otaStatus_.load() == OtaTaskStatus::Running) delay(1);
+    while (otaStatus_.load() == OtaTaskStatus::Running) delay(1);
   }
 
   bool connected() override {
@@ -232,9 +232,8 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
     otaOffer_ = offer;
     otaStatus_.store(OtaTaskStatus::Running);
     if (xTaskCreate(runOtaTask, "flova-ota", kOtaTaskStackBytes, this,
-                    1, &otaTask_) != pdPASS) {
+                    1, nullptr) != pdPASS) {
       otaStatus_.store(OtaTaskStatus::Idle);
-      otaTask_ = nullptr;
       return false;
     }
     return true;
@@ -261,7 +260,6 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
     FlovaEsp32Platform* self = static_cast<FlovaEsp32Platform*>(context);
     self->otaResult_ = self->installOta(self->otaOffer_);
     self->otaStatus_.store(OtaTaskStatus::Complete);
-    self->otaTask_ = nullptr;
     vTaskDelete(nullptr);
   }
 
@@ -352,7 +350,6 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
   }
 
   TaskHandle_t linkTask_ = nullptr;
-  TaskHandle_t otaTask_ = nullptr;
   std::atomic<LinkOpenStatus> linkOpenStatus_{LinkOpenStatus::Idle};
   std::atomic<bool> linkCancel_{false};
   std::atomic<bool> stopping_{false};
