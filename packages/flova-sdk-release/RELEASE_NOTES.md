@@ -1,3 +1,5 @@
+FlovaSDK 0.6.4 fixes completion of asynchronous firmware installs on ESP32.
+
 FlovaSDK 0.6.3 centralizes retries for configuration acknowledgements and
 activation reports while preserving verification and rollback ordering. Device
 Link releases the handshake pause when maintenance closes an in-progress TLS

@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/platformio/platformio-core/develop/platformio/package/schema/library.json",
   "name": "Flova ESP32",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "description": "Flova ESP32 board package with Wi-Fi provisioning and Device Link",
   "keywords": ["flova", "iot", "esp32", "arduino"],
   "homepage": "https://github.com/flova-platform/flova-sdk",
@@ -25,6 +25,6 @@
   ],
   "build": { "includeDir": "include" },
   "dependencies": {
-    "Flova Arduino": "^0.6.3"
+    "Flova Arduino": "^0.6.4"
   }
 }
