@@ -1,11 +1,12 @@
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <FlovaProvisioningAdapter.h>
 #include <FlovaRuntimeServices.h>
 #include <FlovaConfigurationActivation.h>
 
-static_assert(sizeof(flova::ConfigurationActivation) <= 8,
+static_assert(sizeof(flova::ConfigurationActivation) <= sizeof(FlovaLinkConfigurationReport) + 8,
               "configuration activation exceeded its fixed state budget");
 
 namespace {
@@ -18,8 +19,8 @@ struct ActivationLink {
   unsigned drains = 0;
   unsigned disconnects = 0;
   void pollBootstrap() {}
-  bool publishConfigurationReport(const int& report) {
-    assert(report == 2);
+  bool publishConfigurationReport(const FlovaLinkConfigurationReport& report) {
+    if (report.generation != 2 || report.messageId != 42) abort();
     ++reports;
     return accept;
   }
@@ -30,35 +31,42 @@ struct ActivationLink {
 };
 
 void verifyConfigurationActivation() {
+  using Result = flova::ConfigurationActivation::RestartResult;
   flova::ConfigurationActivation activation;
   ActivationLink link;
-  const int generation = 2;
-  assert(!activation.run(link, generation, 0));
-  activation.begin(100);
-  assert(!activation.run(link, generation, 101));
-  assert(link.drains == 0 && link.disconnects == 0);
+  activation.report().generation = 2;
+  activation.report().messageId = 42;
+  if (activation.serviceRestart(link, 0) != Result::Pending) abort();
+
+  activation.submitReply(link);
+  if (!activation.replyPending() || link.reports != 1) abort();
   link.accept = true;
-  assert(!activation.run(link, generation, 102));
-  assert(link.drains == 1 && link.reports == 2);
-  assert(!activation.run(link, generation, 103));
-  assert(link.reports == 2);  // Never enqueue the accepted ACK twice.
-  link.ready = true;
-  assert(activation.run(link, generation, 104));
-  assert(!activation.active() && !activation.failed());
+  activation.retryReply(link);
+  activation.retryReply(link);
+  if (activation.pending() || link.reports != 2) abort();
 
   link = ActivationLink();
-  activation.begin(UINT32_MAX - 1000);
-  assert(!activation.run(link, generation, 3998));
-  assert(activation.run(link, generation, 3999));
-  assert(activation.failed() && link.disconnects == 1 && link.drains == 0);
+  activation.beginRestart(100);
+  if (activation.serviceRestart(link, 101) != Result::Pending ||
+      link.drains != 0 || link.disconnects != 0) abort();
+  link.accept = true;
+  if (activation.serviceRestart(link, 102) != Result::Pending ||
+      link.drains != 1 || link.reports != 2) abort();
+  // Never enqueue the accepted ACK twice while waiting for the drain.
+  if (activation.serviceRestart(link, 103) != Result::Pending || link.reports != 2) abort();
+  link.ready = true;
+  if (activation.serviceRestart(link, 104) != Result::Drained || activation.pending()) abort();
 
   link = ActivationLink();
-  link.accept = true;
-  link.ready = true;
-  link.failed = true;
-  activation.begin(0);
-  assert(activation.run(link, generation, 1));
-  assert(activation.failed());
+  activation.beginRestart(UINT32_MAX - 1000);
+  if (activation.serviceRestart(link, 3998) != Result::Pending ||
+      activation.serviceRestart(link, 3999) != Result::DrainFailed ||
+      link.disconnects != 1 || link.drains != 0) abort();
+
+  link = ActivationLink();
+  link.accept = link.ready = link.failed = true;
+  activation.beginRestart(0);
+  if (activation.serviceRestart(link, 1) != Result::DrainFailed || activation.pending()) abort();
 }
 
 class TestProvisioning final : public FlovaProvisioningAdapter {
