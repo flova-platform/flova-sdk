@@ -1,3 +1,9 @@
+FlovaSDK 0.6.3 centralizes retries for configuration acknowledgements and
+activation reports while preserving verification and rollback ordering. Device
+Link releases the handshake pause when maintenance closes an in-progress TLS
+connection. On ESP8266, writes through resolved datastream handles check
+active numeric safety limits in RAM, even after descriptor cache eviction.
+
 FlovaSDK 0.6.2 retains configuration acknowledgements while MQTT is busy
 and verifies durable record read-back even when the installer reuses its
 input buffer. With a compatible Engine and a confirmed base, a single
