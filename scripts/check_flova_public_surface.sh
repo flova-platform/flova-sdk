@@ -6,7 +6,7 @@ cd "$repo_dir"
 
 failed=0
 
-if find packages -type f \( -name 'Flova.h' -o -name 'FlovaCore.h' \) | grep -q .; then
+if find packages -type f \( -name 'Flova.h' -o -name 'FlovaCore.h' -o -name 'FlovaResources.h' \) | grep -q .; then
   echo "error: removed compatibility headers are still present" >&2
   failed=1
 fi
@@ -22,7 +22,7 @@ if rg -n 'digitalOutput\(' $custom_facades; then
   failed=1
 fi
 
-if rg -n 'FlovaCore\.h|Flova\.h|Flova Device SDK|flova-device-sdk' \
+if rg -n 'FlovaCore\.h|Flova\.h|FlovaResources\.h|Flova Device SDK|flova-device-sdk|\b(StorageCapabilities|storageCapabilities|FLOVA_LOG|FLOVA_SERIAL_PRINTF|FLOVA_SERIAL_PRINTLN)\b' \
     README.md AGENTS.md packages examples test CMakeLists.txt platformio.ini; then
   echo "error: removed public names remain in repository guidance or consumers" >&2
   failed=1

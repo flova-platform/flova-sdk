@@ -29,7 +29,7 @@ class FileStorage final : public flova::Storage {
   bool write(const char* key, const void* value, size_t size) override;
   bool remove(const char* key) override;
   bool clear() override;
-  flova::StorageCapabilities capabilities() const override;
+  flova::StorageInfo capabilities() const override;
 
  private:
   bool pathFor(const char* key, char* output, size_t capacity) const;

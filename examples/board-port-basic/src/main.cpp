@@ -33,8 +33,8 @@ class BoardStorage : public flova::Storage {
   bool read(const char*, void*, size_t) override { return false; }
   bool write(const char*, const void*, size_t) override { return true; }
   bool remove(const char*) override { return true; }
-  flova::StorageCapabilities capabilities() const override {
-    flova::StorageCapabilities value;
+  flova::StorageInfo capabilities() const override {
+    flova::StorageInfo value;
     value.usableBytes = 32 * 1024;  // Excludes credentials and filesystem reserve.
     value.availableBytes = value.usableBytes;
     value.maxRecordBytes = 1024;

@@ -76,7 +76,7 @@ class TestStorage : public flova::Storage { public:
     const auto* bytes = static_cast<const uint8_t*>(data);
     records[key] = std::vector<uint8_t>(bytes, bytes + size); return true;
   }
-  bool remove(const char* key) override { ++removals[key]; records.erase(key); return true; } flova::StorageCapabilities capabilities() const override { flova::StorageCapabilities value; value.usableBytes = 65536; value.availableBytes = 65536; value.persistent = true; return value; } };
+  bool remove(const char* key) override { ++removals[key]; records.erase(key); return true; } flova::StorageInfo capabilities() const override { flova::StorageInfo value; value.usableBytes = 65536; value.availableBytes = 65536; value.persistent = true; return value; } };
 class PersistentTestStorage : public TestStorage {
  public:
   bool read(const char* key, void* output, size_t size) override {

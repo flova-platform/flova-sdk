@@ -176,8 +176,8 @@ class FlovaEsp8266Storage : public flova::Storage {
   // credential, token, or payload.
   const char* lastError() const { return lastError_; }
 
-  flova::StorageCapabilities capabilities() const override {
-    flova::StorageCapabilities value;
+  flova::StorageInfo capabilities() const override {
+    flova::StorageInfo value;
     value.usableBytes = totalBytes_;
     value.availableBytes = availableBytes_;
     value.maxRecordBytes = kMaximumRecordBytes;

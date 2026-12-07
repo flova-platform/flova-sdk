@@ -251,8 +251,8 @@ bool FileStorage::clear() {
   return ok;
 }
 
-flova::StorageCapabilities FileStorage::capabilities() const {
-  flova::StorageCapabilities value;
+flova::StorageInfo FileStorage::capabilities() const {
+  flova::StorageInfo value;
   value.usableBytes = 0;
   value.availableBytes = 0;
   value.maxRecordBytes = 16384;

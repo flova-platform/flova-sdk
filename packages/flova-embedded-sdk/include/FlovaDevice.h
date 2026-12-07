@@ -304,7 +304,7 @@ class Storage {
   virtual bool remove(const char* key) = 0;
   // Removes only records owned by the Flova runtime.
   virtual bool clear() { return false; }
-  virtual StorageCapabilities capabilities() const { return StorageCapabilities(); }
+  virtual StorageInfo capabilities() const { return StorageInfo(); }
   // Backend facts for explicit developer diagnostics, never feature opt-in.
   virtual StorageInfo info() const { return capabilities(); }
   // Explicit diagnostics may refresh expensive filesystem accounting. Normal
@@ -481,7 +481,6 @@ class Device {
     if (refresh) storage_.refreshCapacity();
     return storage_.info();
   }
-  StorageInfo storageCapabilities(bool refresh = false) { return storageInfo(refresh); }
   bool flushPersistence() {
     bool ok = true;
     for (size_t i = 0; i < count_; ++i)
