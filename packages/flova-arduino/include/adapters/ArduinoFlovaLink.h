@@ -19,6 +19,8 @@ class ArduinoFlovaLink : public FlovaClientLink {
   ArduinoFlovaLink(FlovaArduinoPlatform& platform, FlovaEntropySource& entropy)
       : platform_(platform), transport_(platform, entropy), messageNonce_(readNonce(entropy)) {}
 
+  const uint8_t* deviceUuid() const { return transport_.deviceUuid(); }
+
   bool configure(const char* url, const char* deviceId, const char* secret) {
     return transport_.setIdentity(deviceId, secret) && transport_.configure(url);
   }

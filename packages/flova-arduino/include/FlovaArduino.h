@@ -2143,9 +2143,8 @@ class FlovaClient {
   static bool resumeAfterHandshake(void*) { return true; }
 
   struct LiveSettings {
-    // The Engine transfer supports four parameters. Larger custom transfers
-    // retain boot activation rather than growing the phase workspace.
-    static const size_t kCapacity = FLOVA_PARAMETER_CAPACITY < 4 ? FLOVA_PARAMETER_CAPACITY : 4;
+    // Stage one update per registered setting before atomic promotion.
+    static const size_t kCapacity = FLOVA_PARAMETER_CAPACITY;
     struct Update {
       flova::Device::ParameterState* target;
       flova::config::Value value;

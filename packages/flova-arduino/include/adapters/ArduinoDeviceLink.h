@@ -225,6 +225,8 @@ class ArduinoDeviceLink final {
     return connecting_ || (active_ && (!authenticated_ || bindingPending_));
   }
 
+  const uint8_t* deviceUuid() const { return identityValid_ ? deviceId_ : nullptr; }
+
   bool setIdentity(const char* deviceId, const char* secret) {
     identityValid_ = parseUuid(deviceId, deviceId_) && decodeSecret(secret, secret_);
     return identityValid_;
