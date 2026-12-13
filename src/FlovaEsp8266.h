@@ -57,6 +57,8 @@ class ManagedEsp8266 {
   }
   void run() {
     client_.run();
+    network_.serviceRecovery(millis(), client_.lifecycle() == FlovaLifecycle::Runtime &&
+                                      !client_.networkSetupActive() && !transport_.link().maintenanceActive());
     recovery_.restartIfDue(millis());
     recovery_.serviceSetup(client_, provisioning_, clock_);
   }

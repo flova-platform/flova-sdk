@@ -352,9 +352,11 @@ class Device {
   typedef WriteResult (*FactoryResetHandler)(void* context,
                                              const char* commandId);
   Device(Link& link, Storage& storage, Clock& clock, Logger& logger)
-      : link_(link), storage_(storage), clock_(clock), logger_(logger), count_(0), historyHead_(0), historyCount_(0), lastTimeRequest_(0), timeRequestStarted_(0), timeSequence_(0), nextMessageId_(static_cast<uint64_t>(link.messageNonce()) << 32), retryNotBefore_(0), historyLastSentAt_(0), factoryResetHandler_(nullptr), factoryResetContext_(nullptr), started_(false), bindingPending_(false), bindingFailed_(false) {
-    pendingTimeId_[0] = 0;
-  }
+      : link_(link), storage_(storage), clock_(clock), logger_(logger), count_(0),
+        historyHead_(0), historyCount_(0),
+        nextMessageId_(static_cast<uint64_t>(link.messageNonce()) << 32),
+        factoryResetHandler_(nullptr), factoryResetContext_(nullptr), started_(false),
+        bindingPending_(false), bindingFailed_(false) {}
 
   // Bind names once, restore bounded state, and start the board-supplied link.
   // A remote binding may complete after begin(); persisted hardware values are
@@ -2369,14 +2371,35 @@ class Device {
     });
   }
   void syncTime() {
-    uint64_t now = clock_.milliseconds();
-    if (timeRequestStarted_ && now - timeRequestStarted_ > 30000) { timeRequestStarted_ = 0; diagnostics_.clockSyncFailures++; }
-    if (timeRequestStarted_ || (clock_.utcValid() && now - lastTimeRequest_ < 21600000ULL)) return;
-    Message request; request.kind = MessageKind::TimeRequest; request.messageId = originateMessageId(); request.monotonic = now; snprintf(request.commandId, sizeof(request.commandId), "time-%lu", (unsigned long)++timeSequence_); if (link_.send(request)) { timeRequestStarted_ = now ? now : 1; lastTimeRequest_ = now; Value::copy(pendingTimeId_, request.commandId); }
+    const uint64_t now = clock_.milliseconds();
+    // Tick zero is a valid send time. The ID marks an outstanding request.
+    if (pendingTimeId_[0]) {
+      if (now - lastTimeRequest_ <= 30000) return;
+      pendingTimeId_[0] = 0;
+      ++diagnostics_.clockSyncFailures;
+    }
+    if (clock_.utcValid() && now - lastTimeRequest_ < 21600000ULL) return;
+    Message request;
+    request.kind = MessageKind::TimeRequest;
+    request.messageId = originateMessageId();
+    request.monotonic = now;
+    snprintf(request.commandId, sizeof(request.commandId), "time-%lu",
+             static_cast<unsigned long>(++timeSequence_));
+    if (link_.send(request)) {
+      lastTimeRequest_ = now;
+      Value::copy(pendingTimeId_, request.commandId);
+    }
   }
   void acceptTime(const Message& response) {
-    if (!timeRequestStarted_ || !response.timestamp || strcmp(response.commandId, pendingTimeId_) != 0) return;
-    uint64_t received = clock_.milliseconds(); uint64_t uncertainty = (received - timeRequestStarted_) / 2; clock_.setUtc(response.timestamp + uncertainty, uncertainty); timeRequestStarted_ = 0;
+    if (!pendingTimeId_[0] || !response.timestamp || strcmp(response.commandId, pendingTimeId_)) return;
+    const uint64_t elapsed = clock_.milliseconds() - lastTimeRequest_;
+    const uint64_t uncertainty = elapsed / 2;
+    pendingTimeId_[0] = 0;
+    if (elapsed > 30000 || response.timestamp > UINT64_MAX - uncertainty) {
+      ++diagnostics_.clockSyncFailures;
+      return;
+    }
+    clock_.setUtc(response.timestamp + uncertainty, uncertainty);
   }
 
   void settleDelivery(uint64_t messageId, bool rejected) {
@@ -2420,7 +2443,13 @@ class Device {
   bool batchWaiting_ = false;
   CommandOutcomes commandOutcomes_;
   HistoryRecord historyWorkspace_; size_t historyHead_, historyCount_;
-  uint64_t lastTimeRequest_, timeRequestStarted_; uint32_t timeSequence_; uint64_t nextMessageId_; uint64_t retryNotBefore_; uint64_t historyLastSentAt_; char pendingTimeId_[kMaxText]; Diagnostics diagnostics_;
+  uint64_t lastTimeRequest_ = 0;
+  uint32_t timeSequence_ = 0;
+  char pendingTimeId_[sizeof("time-4294967295")] = {};
+  uint64_t nextMessageId_;
+  uint64_t retryNotBefore_ = 0;
+  uint64_t historyLastSentAt_ = 0;
+  Diagnostics diagnostics_;
   FactoryResetHandler factoryResetHandler_; void* factoryResetContext_;
   bool started_, bindingPending_, bindingFailed_;
   bool linkAttached_ = false;

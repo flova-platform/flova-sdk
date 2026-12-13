@@ -63,10 +63,8 @@ class ArduinoDeviceLink final {
   bool drainFailed() const { return drainFailed_; }
 
   bool configure(const char* url) {
-    if (!url || strlen(url) >= sizeof(url_)) return false;
-    strncpy(url_, url, sizeof(url_) - 1);
-    url_[sizeof(url_) - 1] = 0;
-    return parseUrl();
+    host_[0] = 0;
+    return url && strnlen(url, kUrlBytes) < kUrlBytes && parseUrl(url);
   }
 
   bool setDatastreamKeys(const char* const* keys, uint8_t count) {
@@ -211,7 +209,7 @@ class ArduinoDeviceLink final {
   }
 
   bool begin() {
-    return parseUrl();
+    return host_[0] != 0;
   }
 
   bool connected() {
@@ -235,7 +233,7 @@ class ArduinoDeviceLink final {
     return setIdentity(deviceId, secret) && connect();
   }
   bool connect() {
-    if (!identityValid_ || !parseUrl()) return false;
+    if (!identityValid_ || !begin()) return false;
     disconnect();
     connectionAttemptFailed_ = false;
     resourceUnavailable_ = false;
@@ -247,12 +245,12 @@ class ArduinoDeviceLink final {
   bool connectBootstrap(const char* token, const char* hardwareId,
                         const char* firmwareTarget, const char* secret) {
     bootstrapErrorPending_ = false;
-    bootstrapError_[0] = 0;
+    connectionError_[0] = 0;
     if (!copyToken(token, bootstrapToken_, bootstrapTokenLength_) ||
         !decodeSecret(secret, bootstrapSecret_) ||
         !copyBounded(hardwareId, bootstrapHardwareId_, sizeof(bootstrapHardwareId_)) ||
         !copyBounded(firmwareTarget, bootstrapFirmwareTarget_, sizeof(bootstrapFirmwareTarget_)) ||
-        !parseUrl()) return false;
+        !begin()) return false;
     disconnect();
     connectionAttemptFailed_ = false;
     resourceUnavailable_ = false;
@@ -260,6 +258,7 @@ class ArduinoDeviceLink final {
   }
 
   bool resourceRecoveryRequired() const { return resourceUnavailable_; }
+  const char* connectionError() const { return connectionError_; }
   bool takeConnectionAttemptFailure() {
     const bool failed = connectionAttemptFailed_;
     connectionAttemptFailed_ = false;
@@ -483,41 +482,30 @@ class ArduinoDeviceLink final {
       return;
     }
     if (!active_ && !connecting_) return;
-    if (!platform_.serviceLinkWrite()) {
-      FLOVA_SERIAL_PRINTLN_WARN("[flova] Link failed stage=transport_write");
-      if (bootstrap_) setBootstrapError("link_transport_write_failed");
-      connectionAttemptFailed_ = true;
-      disconnect();
-      return;
-    }
+    if (!platform_.serviceLinkWrite()) return failConnection("link_transport_write_failed");
     if (connecting_) {
       if (transportOpening_) {
         const FlovaLinkOpenStatus status = platform_.pollLink();
-        if (status == FlovaLinkOpenStatus::InProgress) return;
-        if (status == FlovaLinkOpenStatus::Failed ||
-             !startMqttSession()) {
-          FLOVA_SERIAL_PRINTLN_WARN("[flova] Link failed stage=transport_open_or_mqtt_start");
-          if (bootstrap_)
-            setBootstrapError(status == FlovaLinkOpenStatus::Failed
-                                  ? platform_.linkError()
-                                   : "mqtt_session_failed");
-          connectionAttemptFailed_ = true;
-          disconnect();
+        if (status == FlovaLinkOpenStatus::InProgress) {
+          if (millis() - responseStartedAt_ >= 30000UL) failConnection("link_open_timeout");
           return;
         }
+        if (status == FlovaLinkOpenStatus::Failed) {
+          resourceUnavailable_ = platform_.resourceRecoveryRequired();
+          return failConnection(platform_.linkError());
+        }
+        if (!startMqttSession()) return failConnection("mqtt_session_failed");
         transportOpening_ = false;
       }
       if (!mqtt_ || !mqtt_->poll()) {
-        FLOVA_SERIAL_PRINTLN_WARN("[flova] Link failed stage=mqtt_handshake");
-        if (bootstrap_)
-          setBootstrapError(mqtt_ && mqtt_->credentialsRejected()
-                                ? "mqtt_bootstrap_not_authorized"
-                                : "mqtt_handshake_failed");
-        connectionAttemptFailed_ = true;
-        disconnect();
-        return;
+        if (mqtt_ && mqtt_->credentialsRejected())
+          return failConnection(bootstrap_ ? "mqtt_bootstrap_not_authorized" : "mqtt_not_authorized");
+        return failConnection("mqtt_handshake_failed");
       }
       if (!mqtt_->ready()) return;
+#if FLOVA_LOGGING_ENABLED && FLOVA_LOG_LEVEL >= FLOVA_LOG_LEVEL_DEBUG
+      platform_.logLinkHeap("MQTT ready");
+#endif
       connecting_ = false;
       active_ = true;
       SendFailure failure = SendFailure::None;
@@ -525,12 +513,16 @@ class ArduinoDeviceLink final {
           ? sendBootstrapAuthentication(&failure)
           : sendAuthentication(&failure);
       if (!sent) {
-        if (bootstrap_) setBootstrapSendError(failure);
+        if (!bootstrap_) return failConnection("link_auth_send_failed");
+        setBootstrapSendError(failure);
         connectionAttemptFailed_ = true;
         disconnect();
-      }
+      } else if (!bootstrap_) responseStartedAt_ = millis();
       return;
     }
+    // MQTT PUBACK only confirms broker receipt. The engine may never reply.
+    if (!bootstrap_ && !authenticated_ && millis() - responseStartedAt_ >= 15000UL)
+      return failConnection("link_auth_timeout");
     // Drain application work before accepting another MQTT receive batch. In
     // particular, a slow PUBACK write must not make already-ACKed downlinks
     // overflow this queue and disappear during a disconnect.
@@ -541,9 +533,8 @@ class ArduinoDeviceLink final {
     }
     if (!active_ || pendingFrameCount_ || platform_.linkWriteBusy()) return;
     if (!mqtt_ || !mqtt_->poll()) {
-      FLOVA_SERIAL_PRINTLN_WARN("[flova] Link failed stage=mqtt_runtime");
-      disconnect(false);
-      return;
+      if (bootstrap_) return disconnect();
+      return failConnection("mqtt_runtime_failed");
     }
     if (active_ && authenticated_ && !bindingPending_ && lifecycleProbePending_ && !mqtt_->busy()) {
       const uint8_t empty = 0;
@@ -566,7 +557,7 @@ class ArduinoDeviceLink final {
     }
     if (active_ && bindingPending_) {
       if (bindingBatchCount_) {
-        if (millis() - bindingSentAt_ >= 15000UL) { disconnect(); return; }
+        if (millis() - responseStartedAt_ >= 15000UL) return failConnection("link_binding_timeout");
       } else if (!mqtt_->busy()) {
         if (!sendDatastreamBinding()) { disconnect(); return; }
       }
@@ -624,8 +615,8 @@ class ArduinoDeviceLink final {
   bool takeBootstrapError(char* output, size_t capacity) {
     const bool pending = bootstrapErrorPending_;
     if (pending && output && capacity) {
-      const size_t length = strnlen(bootstrapError_, capacity - 1);
-      memcpy(output, bootstrapError_, length);
+      const size_t length = strnlen(connectionError_, capacity - 1);
+      memcpy(output, connectionError_, length);
       output[length] = 0;
     }
     bootstrapErrorPending_ = false;
@@ -647,12 +638,14 @@ class ArduinoDeviceLink final {
     pendingFrameCount_ = 0;
     pendingFrameHead_ = 0;
     pendingFrameTail_ = 0;
-    pendingFrameLength_ = 0;
     pendingCallback_ = false;
     (void)notifyPeer;
     if (hadConnection || !platform_.linkClosed()) platform_.closeLink();
     disconnecting_ = false;
     releaseIdleWorkspace();
+#if FLOVA_LOGGING_ENABLED && FLOVA_LOG_LEVEL >= FLOVA_LOG_LEVEL_DEBUG
+    if (hadConnection && !dispatching_) platform_.logLinkHeap("Link closed");
+#endif
   }
 
   // Offline configuration reads may borrow the same bounded workspace. Release
@@ -712,10 +705,12 @@ class ArduinoDeviceLink final {
     releaseIdleWorkspace();
     if (!platform_.startLink(host_, port_)) {
       resourceUnavailable_ = platform_.resourceRecoveryRequired();
+      if (!bootstrap) setConnectionError(platform_.linkError());
       connectionAttemptFailed_ = true;
       return false;
     }
     connecting_ = true;
+    responseStartedAt_ = millis();
     transportOpening_ = true;
     bootstrap_ = bootstrap;
     authenticated_ = false;
@@ -856,7 +851,7 @@ class ArduinoDeviceLink final {
           reinterpret_cast<const uint8_t*>(key);
       value.datastream_bind_binding_keys.datastream_binding_keys_tstr1_48[i].len = length;
     }
-    bindingSentAt_ = millis();
+    responseStartedAt_ = millis();
     return sendEncoded(0x09, ++bindingRequestId_, value, cbor_encode_datastream_bind);
   }
 
@@ -965,10 +960,22 @@ class ArduinoDeviceLink final {
     setBootstrapError(error);
   }
 
+  void setConnectionError(const char* error) {
+    if (!error || !*error) error = bootstrap_ ? "bootstrap_transport_failed" : "link_open_failed";
+    strncpy(connectionError_, error, sizeof(connectionError_) - 1);
+    connectionError_[sizeof(connectionError_) - 1] = 0;
+  }
+
+  void failConnection(const char* error) {
+    setConnectionError(error);
+    FLOVA_SERIAL_PRINTF_WARN("[flova] Link failed stage=%s\n", connectionError_);
+    if (bootstrap_) bootstrapErrorPending_ = true;
+    connectionAttemptFailed_ = true;
+    disconnect();
+  }
+
   void setBootstrapError(const char* error) {
-    if (!error || !*error) error = "bootstrap_transport_failed";
-    strncpy(bootstrapError_, error, sizeof(bootstrapError_) - 1);
-    bootstrapError_[sizeof(bootstrapError_) - 1] = 0;
+    setConnectionError(error);
     bootstrapErrorPending_ = true;
   }
 
@@ -981,6 +988,7 @@ class ArduinoDeviceLink final {
       struct auth_ok value = {};
       if (decode(frame, value, cbor_decode_auth_ok, cbor_encode_auth_ok)) {
         authenticated_ = true;
+        connectionError_[0] = 0;
         lifecycleSupported_ = false;
         lifecycleProbePending_ = true;
         schedulingSupported_ = false;
@@ -992,13 +1000,13 @@ class ArduinoDeviceLink final {
         bindingPending_ = bindingCount_ != 0;
         bindingOffset_ = bindingBatchCount_ = 0;
       } else {
-        FLOVA_SERIAL_PRINTLN_ERROR("[flova] Link auth response rejected=auth_ok_decode_failed");
-        disconnect();
+        failConnection("auth_ok_decode_failed");
       }
       return;
     }
     if (frame.messageType == 0x0a && authenticated_) return handleDatastreamBound(frame);
     if (frame.messageType == 0x03) {
+      if (!bootstrap_) setConnectionError("link_auth_rejected");
       connectionAttemptFailed_ = true;
       zcbor_string reason = {};
       if (decode(frame, reason, cbor_decode_auth_error, cbor_encode_auth_error)) {
@@ -1028,7 +1036,7 @@ class ArduinoDeviceLink final {
       zcbor_string reason = {};
       if (decode(frame, reason, cbor_decode_bootstrap_error,
                  cbor_encode_bootstrap_error)) {
-        copyText(bootstrapError_, reason);
+        copyText(connectionError_, reason);
         bootstrapErrorPending_ = true;
         FLOVA_SERIAL_PRINTF_WARN("[flova] bootstrap error=%.*s\n",
                       static_cast<int>(reason.len),
@@ -1620,9 +1628,9 @@ class ArduinoDeviceLink final {
     return true;
   }
 
-  bool parseUrl() {
-    if (strncmp(url_, "mqtts://", 8) != 0) return false;
-    const char* authority = url_ + 8;
+  bool parseUrl(const char* url) {
+    if (strncmp(url, "mqtts://", 8) != 0) return false;
+    const char* authority = url + 8;
     const char* slash = strchr(authority, '/');
     if (slash && strcmp(slash, "/")) return false;
     const size_t authorityLength = slash ? static_cast<size_t>(slash - authority) : strlen(authority);
@@ -1638,8 +1646,6 @@ class ArduinoDeviceLink final {
     }
     if (colon && static_cast<size_t>(colon - authority) + 1 >= authorityLength) return false;
     if (colon && memchr(colon + 1, ':', authorityLength - hostLength - 1)) return false;
-    memcpy(host_, authority, hostLength);
-    host_[hostLength] = 0;
     if (colon) {
       uint32_t parsedPort = 0;
       for (const char* cursor = colon + 1; cursor < authority + authorityLength; ++cursor) {
@@ -1652,10 +1658,12 @@ class ArduinoDeviceLink final {
     } else {
       port_ = 8883;
     }
+    // Publish only the validated endpoint; reconnect never borrows the URL.
+    memcpy(host_, authority, hostLength);
+    host_[hostLength] = 0;
     return true;
   }
 
-  char url_[kUrlBytes] = {};
   char host_[kUrlBytes] = {};
   uint16_t port_ = 8883;
   bool active_ = false;
@@ -1672,7 +1680,7 @@ class ArduinoDeviceLink final {
   uint8_t bootstrapToken_[64] = {};
   size_t bootstrapTokenLength_ = 0;
   uint8_t bootstrapSecret_[32] = {};
-  char bootstrapError_[FLOVA_TEXT_CAPACITY] = {};
+  char connectionError_[FLOVA_TEXT_CAPACITY] = {};
   char bootstrapHardwareId_[97] = {};
   char bootstrapFirmwareTarget_[65] = {};
   flova::SchedulingReader schedulingReader_ = nullptr;
@@ -1688,7 +1696,7 @@ class ArduinoDeviceLink final {
   bool bindingPending_ = false;
   uint8_t bindingOffset_ = 0;
   uint8_t bindingBatchCount_ = 0;
-  uint32_t bindingSentAt_ = 0;
+  uint32_t responseStartedAt_ = 0;  // Opening, authentication and binding are sequential.
   uint64_t bindingRequestId_ = 0;
   DatastreamId bindingIds_[kMaximumDatastreamBindings] = {};
   uint32_t configurationGeneration_ = 0;
@@ -1711,7 +1719,6 @@ class ArduinoDeviceLink final {
   uint8_t pendingFrameHead_ = 0;
   uint8_t pendingFrameTail_ = 0;
   uint8_t pendingFrameCount_ = 0;
-  size_t pendingFrameLength_ = 0;
   bool pendingCallback_ = false;
   flova::DatastreamKeyReader bindingKeyReader_ = nullptr;
   void* bindingKeyContext_ = nullptr;

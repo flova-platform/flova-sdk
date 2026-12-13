@@ -52,7 +52,7 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
 
   bool startLink(const char* host, uint16_t port) override {
     if (!host || !host[0] || strlen(host) >= sizeof(linkHost_) || !port ||
-        !linkClosed() || stopping_.load()) return false;
+        !linkClosed() || otaStatus_.load() != OtaTaskStatus::Idle || stopping_.load()) return false;
     memcpy(linkHost_, host, strlen(host) + 1);
     linkPort_ = port;
     rxProduced_.store(0);
@@ -147,6 +147,14 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
   }
 
   flova::OtaInstallResult installOta(const FlovaLinkOtaOffer& offer) override {
+    // Board-loop fallback when task creation fails. Never compete with a
+    // running installer for the shared Link write buffer.
+    if (otaStatus_.load() != OtaTaskStatus::Idle) return flova::OtaInstallResult::ResourceUnavailable;
+    return transferOta(offer);
+  }
+
+ private:
+  flova::OtaInstallResult transferOta(const FlovaLinkOtaOffer& offer) {
     const uint32_t startedAt = millis();
     if (!linkClosed()) return flova::OtaInstallResult::ResourceUnavailable;
     if (strncmp(offer.url, "https://", 8) != 0 || !offer.sizeBytes ||
@@ -202,24 +210,28 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
         continue;
       }
       const size_t remaining = offer.sizeBytes - written;
-      const size_t count = stream->readBytes(
-          transferBuffer_, min(remaining, min(available, sizeof(transferBuffer_))));
-      if (!count || Update.write(transferBuffer_, count) != count) {
+      const size_t count = stream->readBytes(tx_, min(remaining, min(available, size_t(512))));
+      if (!count || Update.write(tx_, count) != count) {
         abortUpdate();
         http.end();
         mbedtls_sha256_free(&hash);
         return flova::OtaInstallResult::FlashFailed;
       }
-      mbedtls_sha256_update_ret(&hash, transferBuffer_, count);
+      if (mbedtls_sha256_update_ret(&hash, tx_, count) != 0) {
+        abortUpdate();
+        http.end();
+        mbedtls_sha256_free(&hash);
+        return flova::OtaInstallResult::HashMismatch;
+      }
       written += count;
       lastProgressAt = millis();
     }
     http.end();
 
     uint8_t digest[32] = {};
-    mbedtls_sha256_finish_ret(&hash, digest);
+    const bool hashed = mbedtls_sha256_finish_ret(&hash, digest) == 0;
     mbedtls_sha256_free(&hash);
-    if (written != offer.sizeBytes || !hashMatches(digest, sizeof(digest), offer.sha256)) {
+    if (!hashed || written != offer.sizeBytes || !hashMatches(digest, sizeof(digest), offer.sha256)) {
       abortUpdate();
       return flova::OtaInstallResult::HashMismatch;
     }
@@ -227,6 +239,7 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
                             : flova::OtaInstallResult::FlashFailed;
   }
 
+ public:
   bool beginOtaInstall(const FlovaLinkOtaOffer& offer) override {
     if (!linkClosed() || otaStatus_.load() != OtaTaskStatus::Idle) return false;
     otaOffer_ = offer;
@@ -258,7 +271,7 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
 
   static void runOtaTask(void* context) {
     FlovaEsp32Platform* self = static_cast<FlovaEsp32Platform*>(context);
-    self->otaResult_ = self->installOta(self->otaOffer_);
+    self->otaResult_ = self->transferOta(self->otaOffer_);
     self->otaStatus_.store(OtaTaskStatus::Complete);
     vTaskDelete(nullptr);
   }
@@ -361,9 +374,10 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
   std::atomic<uint32_t> rxProduced_{0}, rxConsumed_{0};
   std::atomic<size_t> txLength_{0};
   uint8_t rx_[1024] = {};
+  // The Link worker publishes Idle/Failed after its last write. OTA may then
+  // borrow tx_ until completion; startLink rejects that entire interval.
   uint8_t tx_[526] = {};
   bool resourceUnavailable_ = false;
   char linkHost_[128] = {};
   uint16_t linkPort_ = 0;
-  uint8_t transferBuffer_[512] = {};
 };

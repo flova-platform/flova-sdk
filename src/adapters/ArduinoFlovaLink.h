@@ -102,6 +102,7 @@ class ArduinoFlovaLink : public FlovaClientLink {
   bool lifecycleLogsSupported() const override { return transport_.lifecycleLogsSupported(); }
   uint32_t connectionAttempts() const override { return connectionAttempts_; }
   uint32_t connectionFailures() const override { return connectionFailures_; }
+  const char* connectionError() const override { return transport_.connectionError(); }
   bool publishLifecycle(const FlovaLinkLifecycleReport& report) override {
     if (!transport_.publishLifecycle(report)) return false;
     lifecyclePendingId_ = report.messageId;
@@ -126,9 +127,9 @@ class ArduinoFlovaLink : public FlovaClientLink {
 
   bool publishHeartbeat(const FlovaLinkHeartbeat& heartbeat) override {
     if (!transport_.publishHeartbeat(heartbeat)) return false;
-    // Keep the oldest unanswered heartbeat so a later publish cannot extend
-    // the stale-connection deadline indefinitely.
-    if (!pendingHeartbeatId_) {
+    // Legacy peers don't advertise ACK support. Probe each interval until
+    // confirmed, then never extend the oldest outstanding deadline.
+    if (!heartbeatAckSupported_ || !pendingHeartbeatId_) {
       pendingHeartbeatId_ = heartbeat.messageId;
       pendingHeartbeatAt_ = millis();
     }
@@ -240,7 +241,7 @@ class ArduinoFlovaLink : public FlovaClientLink {
     if (!ensureTransport()) return false;
     // Local runtime starts before networking. poll() opens the connection only
     // after FlovaClient confirms that Wi-Fi and the TLS clock are ready.
-    nextReconnectAt_ = 0;
+    retryDelayMs_ = 0;
     return true;
   }
 
@@ -292,24 +293,43 @@ class ArduinoFlovaLink : public FlovaClientLink {
   }
 
   void poll() override {
+    if (retryDelayMs_ && millis() - retryStartedAt_ >= retryDelayMs_) retryDelayMs_ = 0;
     if (maintenance_) { pollSession(); return; }
     if (!connectionAllowed_) {
       disconnect();
       return;
     }
+    const bool opening = transport_.connectionInProgress();
+    const bool shortSession = online_ && millis() - onlineSince_ < 30000UL;
     pollSession();
-    if (transport_.connected()) reconnectBackoff_.reset();
+    if ((opening || shortSession) && !transport_.connected() && !transport_.connectionInProgress()) {
+      scheduleRetry();
+      return;
+    }
+    if (transport_.connected()) {
+      // Short-lived sessions should not reset an escalating retry delay.
+      if (!online_) {
+        online_ = true;
+        onlineSince_ = millis();
+      }
+      if (millis() - onlineSince_ >= 30000UL) {
+        retryDelayMs_ = 0;
+#if FLOVA_LOGGING_ENABLED && FLOVA_LOG_LEVEL >= FLOVA_LOG_LEVEL_DEBUG
+        consecutiveFailures_ = 0;
+#endif
+        reconnectBackoff_.reset();
+      }
+    }
     if (heartbeatAckSupported_ && pendingHeartbeatId_ &&
         millis() - pendingHeartbeatAt_ >= kHeartbeatAckTimeoutMs) {
-      FLOVA_SERIAL_PRINTLN_WARN("[flova] Link heartbeat acknowledgement timed out");
-      disconnect();
-      nextReconnectAt_ = millis();
+      transport_.failConnection("link_heartbeat_timeout");
+      noteFailedAttempt();
     }
-    if (!transport_.connected() && !transport_.connectionInProgress() &&
-        static_cast<int32_t>(millis() - nextReconnectAt_) >= 0) {
+    if (!transport_.connected() && !transport_.connectionInProgress() && !retryDelayMs_) {
       ++connectionAttempts_;
-      startSession(Attempt::Reconnect, [this] { return transport_.connect(); });
-      nextReconnectAt_ = millis() + reconnectBackoff_.next(static_cast<uint8_t>(messageNonce_));
+      resourceUnavailable_ = false;
+      if (!startSession(Attempt::Reconnect, [this] { return transport_.connect(); }))
+        scheduleRetry();
     }
   }
 
@@ -411,6 +431,19 @@ class ArduinoFlovaLink : public FlovaClientLink {
     return false;
   }
 
+  void scheduleRetry() {
+    // Measure from failure, not the start of a potentially slow handshake.
+    retryStartedAt_ = millis();
+    retryDelayMs_ = reconnectBackoff_.next(static_cast<uint8_t>(messageNonce_));
+    if (resourceRecoveryRequired() && retryDelayMs_ < 15000UL) retryDelayMs_ = 15000UL;
+#if FLOVA_LOGGING_ENABLED && FLOVA_LOG_LEVEL >= FLOVA_LOG_LEVEL_DEBUG
+    if (consecutiveFailures_ != UINT16_MAX) ++consecutiveFailures_;
+    FLOVA_SERIAL_PRINTF_DEBUG("[flova] Link failed attempts=%u retry_ms=%lu stage=%s\n",
+                              static_cast<unsigned>(consecutiveFailures_),
+                              static_cast<unsigned long>(retryDelayMs_), connectionError());
+#endif
+  }
+
   void noteFailedAttempt() {
     ++connectionFailures_;
     transport_.takeConnectionAttemptFailure();
@@ -426,6 +459,7 @@ class ArduinoFlovaLink : public FlovaClientLink {
     // Received records remain readable until the drain completes or the next
     // attempt takes ownership. Inbound callbacks borrow their workspace.
     clearPendingHeartbeat();
+    online_ = false;
     bound_ = false;
     leaveHandshake();
   }
@@ -463,6 +497,8 @@ class ArduinoFlovaLink : public FlovaClientLink {
     if (!handshakePaused_ || phase == Phase::TlsOpening) return;
     if (!pendingRecords_.create()) {
       resourceUnavailable_ = true;
+      transport_.setConnectionError("link_workspace_unavailable");
+      ++connectionFailures_;
       disconnect();
       return;
     }
@@ -703,7 +739,13 @@ class ArduinoFlovaLink : public FlovaClientLink {
   bool otaPending_ = false;
   bool resourceUnavailable_ = false;
   bool connectionAllowed_ = false;
-  uint32_t nextReconnectAt_ = 0;
+  uint32_t retryStartedAt_ = 0;
+  uint32_t retryDelayMs_ = 0;
+  uint32_t onlineSince_ = 0;
+#if FLOVA_LOGGING_ENABLED && FLOVA_LOG_LEVEL >= FLOVA_LOG_LEVEL_DEBUG
+  uint16_t consecutiveFailures_ = 0;
+#endif
+  bool online_ = false;
   uint32_t configurationGeneration_ = 0;
   uint32_t messageNonce_;
   static const uint32_t kHeartbeatAckTimeoutMs = 15000UL;
