@@ -1,3 +1,14 @@
+FlovaSDK 0.7.1 improves connection recovery and reduces memory use.
+
+- Managed ESP8266 devices retry Wi-Fi association and restart the station
+  after prolonged disconnection without rebooting the device.
+- Device Link times out stalled asynchronous opens and runtime authentication,
+  handles lost heartbeat acknowledgements and reports connection failures.
+- Live configuration retries staging when memory is unavailable while the
+  previous configuration remains active.
+- MQTT reuses connection buffers, ESP32 shares transmit storage with OTA,
+  and Linux reuses its DNS resolver slot.
+
 FlovaSDK 0.7.0 adds managed ESP32 Bluetooth provisioning and offline controls.
 Use `FlovaEsp32Ble device;` and prepare each board over USB with Flova Console
 or the PlatformIO hook. Existing manual-code BLE firmware must be updated and
