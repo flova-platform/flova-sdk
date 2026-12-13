@@ -32,6 +32,7 @@ class FlovaEsp32OwnedLink {
  public:
   explicit FlovaEsp32OwnedLink(FlovaEsp32Entropy& entropy) : link_(platform_, entropy) {}
   FlovaClientLink& link() { return link_; }
+  const uint8_t* deviceUuid() const { return link_.deviceUuid(); }
 
  private:
   FlovaEsp32Platform platform_;
@@ -166,6 +167,9 @@ class ManagedEsp32 {
     return client_.setting<T>(key, defaultValue);
   }
 
+ protected:
+  const uint8_t* managedDeviceUuid() const { return transport_.deviceUuid(); }
+
  private:
   static void scheduleManagedRestart(void* context, FlovaRestartReason) {
     static_cast<ManagedEsp32*>(context)->recovery_.requestRestart(millis());
@@ -192,6 +196,7 @@ class FlovaEsp32 final
  public:
   explicit FlovaEsp32(const char* setupPassword = FLOVA_SETUP_PASSWORD)
       : ManagedEsp32(setupPassword) {}
+  const uint8_t* deviceUuid() const { return managedDeviceUuid(); }
 };
 
 class FlovaEsp32WithLink final

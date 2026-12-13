@@ -100,11 +100,3 @@
 #define FLOVA_SERIAL_PRINTF_TRACE(literal, ...) do { } while (0)
 #define FLOVA_SERIAL_PRINTLN_TRACE(literal) do { } while (0)
 #endif
-
-// Legacy unqualified helpers remain source-compatible while now following the
-// informational threshold. Board-specific raw helpers stay private to this
-// header's severity implementations.
-
-#define FLOVA_LOG(logger, literal) FLOVA_LOG_INFO(logger, literal)
-#define FLOVA_SERIAL_PRINTF(literal, ...) FLOVA_SERIAL_PRINTF_INFO(literal, __VA_ARGS__)
-#define FLOVA_SERIAL_PRINTLN(literal) FLOVA_SERIAL_PRINTLN_INFO(literal)

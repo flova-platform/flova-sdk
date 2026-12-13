@@ -60,6 +60,7 @@ static bool decode_repeated_hardware_mapping_mapping_sample_ms(zcbor_state_t *st
 static bool decode_repeated_hardware_mapping_mapping_min_output_ms(zcbor_state_t *state, struct hardware_mapping_mapping_min_output_ms *result);
 static bool decode_hardware_mapping(zcbor_state_t *state, struct hardware_mapping *result);
 static bool decode_repeated_datastream_record_datastream_mapping(zcbor_state_t *state, struct datastream_record_datastream_mapping *result);
+static bool decode_repeated_datastream_record_datastream_ble(zcbor_state_t *state, struct datastream_record_datastream_ble *result);
 static bool decode_datastream_record(zcbor_state_t *state, struct datastream_record *result);
 static bool decode_repeated_system_record_system_heartbeat_ms(zcbor_state_t *state, struct system_record_system_heartbeat_ms *result);
 static bool decode_system_pin_reference(zcbor_state_t *state, struct system_pin_reference_r *result);
@@ -694,6 +695,18 @@ static bool decode_repeated_datastream_record_datastream_mapping(
 	return res;
 }
 
+static bool decode_repeated_datastream_record_datastream_ble(
+		zcbor_state_t *state, struct datastream_record_datastream_ble *result)
+{
+	zcbor_log("%s\r\n", __func__);
+
+	bool res = ((((zcbor_uint64_expect(state, (9))))
+	&& (zcbor_bool_decode(state, (&(*result).datastream_record_datastream_ble)))));
+
+	log_result(state, res, __func__);
+	return res;
+}
+
 static bool decode_datastream_record(
 		zcbor_state_t *state, struct datastream_record *result)
 {
@@ -717,7 +730,8 @@ static bool decode_datastream_record(
 	&& zcbor_present_decode(&((*result).datastream_record_datastream_minimum_present), (zcbor_decoder_t *)decode_repeated_datastream_record_datastream_minimum, state, (&(*result).datastream_record_datastream_minimum))
 	&& zcbor_present_decode(&((*result).datastream_record_datastream_maximum_present), (zcbor_decoder_t *)decode_repeated_datastream_record_datastream_maximum, state, (&(*result).datastream_record_datastream_maximum))
 	&& zcbor_present_decode(&((*result).datastream_record_datastream_default_present), (zcbor_decoder_t *)decode_repeated_datastream_record_datastream_default, state, (&(*result).datastream_record_datastream_default))
-	&& zcbor_present_decode(&((*result).datastream_record_datastream_mapping_present), (zcbor_decoder_t *)decode_repeated_datastream_record_datastream_mapping, state, (&(*result).datastream_record_datastream_mapping))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_map_end_decode(state))));
+	&& zcbor_present_decode(&((*result).datastream_record_datastream_mapping_present), (zcbor_decoder_t *)decode_repeated_datastream_record_datastream_mapping, state, (&(*result).datastream_record_datastream_mapping))
+	&& zcbor_present_decode(&((*result).datastream_record_datastream_ble_present), (zcbor_decoder_t *)decode_repeated_datastream_record_datastream_ble, state, (&(*result).datastream_record_datastream_ble))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_map_end_decode(state))));
 
 	if (false) {
 		/* For testing that the types of the arguments are correct.
@@ -727,6 +741,7 @@ static bool decode_datastream_record(
 		decode_repeated_datastream_record_datastream_maximum(state, (&(*result).datastream_record_datastream_maximum));
 		decode_repeated_datastream_record_datastream_default(state, (&(*result).datastream_record_datastream_default));
 		decode_repeated_datastream_record_datastream_mapping(state, (&(*result).datastream_record_datastream_mapping));
+		decode_repeated_datastream_record_datastream_ble(state, (&(*result).datastream_record_datastream_ble));
 	}
 
 	log_result(state, res, __func__);

@@ -37,9 +37,6 @@ The canonical source is maintained in
 For protected setup, define it before including the SDK, or pass an 8–63
 character WPA password to the board class constructor. A supplied password must
 meet that length limit. Production should use device-unique passwords.
-BLE variants require device-unique
-proof of possession through their constructor or
-`FLOVA_SETUP_PROOF_OF_POSSESSION` (1–64 characters). Do not ship shared setup
-credentials. `FLOVA_ALLOW_UNAUTHENTICATED_PROVISIONING=1` explicitly enables
-BLE setup without proof of possession for local development only, never
-production. An open SoftAP does not require that flag.
+Use `FlovaEsp32Ble device;` for managed setup. Prepare each ESP32 over trusted USB.
+Engine and the board derive separate setup and control keys. Keep the activation QR private.
+Only transfer ownership after verified USB rotation. Protect access to the physical board and its NVS.

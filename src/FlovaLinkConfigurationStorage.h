@@ -39,13 +39,6 @@ class FlovaLinkConfigurationStorage : public flova::config::ConfigurationStorage
     }
   }
 
-  bool discardNewestGeneration() {
-    uint32_t newest = 0;
-    uint32_t previous = 0;
-    generations(newest, previous);
-    return discardGeneration(newest);
-  }
-
   bool discardGeneration(uint32_t generation) {
     if (!generation) return false;
     (void)bankForGeneration(generation);

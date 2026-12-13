@@ -17,9 +17,6 @@ struct StorageInfo {
         writeGranularity(1), persistent(false), wearSensitive(false) {}
 };
 
-// Source compatibility for applications built against SDK 0.3.x.
-typedef StorageInfo StorageCapabilities;
-
 enum class HistoryOverflow : uint8_t { DropOldest, DropNewest };
 
 struct HistoryRetentionPolicy {

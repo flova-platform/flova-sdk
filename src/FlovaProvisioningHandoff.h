@@ -7,12 +7,9 @@
 
 namespace flova {
 
-inline bool generateSecret(char (&output)[kSecretTextBytes],
-                           FlovaEntropySource& entropy) {
+inline bool encodeSecret(char (&output)[kSecretTextBytes], const uint8_t (&raw)[32]) {
   static const char alphabet[] =
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-  uint8_t raw[32] = {};
-  for (size_t i = 0; i < sizeof(raw); ++i) raw[i] = entropy.byte();
   size_t outputLength = 0;
   uint32_t bits = 0;
   uint8_t available = 0;
@@ -28,6 +25,12 @@ inline bool generateSecret(char (&output)[kSecretTextBytes],
     output[outputLength++] = alphabet[(bits << (6 - available)) & 63];
   output[outputLength] = 0;
   return outputLength == 43;
+}
+
+inline bool generateSecret(char (&output)[kSecretTextBytes], FlovaEntropySource& entropy) {
+  uint8_t raw[32] = {};
+  for (size_t i = 0; i < sizeof(raw); ++i) raw[i] = entropy.byte();
+  return encodeSecret(output, raw);
 }
 
 }  // namespace flova

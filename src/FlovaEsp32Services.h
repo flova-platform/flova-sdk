@@ -39,8 +39,8 @@ class FlovaEsp32Storage : public flova::Storage {
            (!preferences_.isKey(physical) || preferences_.remove(physical));
   }
   bool clear() override { return ready_ && preferences_.clear(); }
-  flova::StorageCapabilities capabilities() const override {
-    flova::StorageCapabilities value;
+  flova::StorageInfo capabilities() const override {
+    flova::StorageInfo value;
     value.usableBytes = 16384;
     value.availableBytes = 16384;
     value.maxRecordBytes = kMaximumRecordBytes;
