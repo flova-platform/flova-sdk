@@ -4,7 +4,7 @@
 
 Flova device protocol must remain standards-based, compact, bounded, easy to parse, and cheap in RAM and CPU.
 
-The transport is long-lived WSS.
+The managed transport is long-lived MQTT over verified TLS.
 
 The application encoding is CBOR.
 
@@ -49,7 +49,7 @@ Preferred path:
 typed state
 → CBOR encoder
 → bounded TX storage
-→ WSS
+→ MQTT over TLS
 ```
 
 ## Bounds
@@ -104,18 +104,19 @@ Avoid repeatedly transmitting verbose field names or datastream strings.
 
 The protocol remains normal standards-compliant CBOR; Flova owns the application schema.
 
-## WSS
+## MQTT over TLS
 
-Keep the primary WSS connection long-lived.
+Keep the primary MQTT connection long-lived. A PUBACK proves broker receipt,
+not application authentication or configuration acceptance.
 
 Do not reconnect unnecessarily.
 
-Application-level frame limits must remain bounded regardless of WebSocket library capabilities.
+Bound application frames independently of MQTT packet and TLS record sizes.
 
 Avoid redundant copies between:
 
 ```text
-WebSocket receive buffer
+MQTT receive buffer
 CBOR buffer
 message object
 application buffer

@@ -252,7 +252,7 @@ Internal path:
 temperature
 → id 17
 → CBOR
-→ WSS
+→ MQTT over TLS
 ```
 
 Runtime CBOR:
@@ -301,7 +301,7 @@ stable uint16_t DatastreamId
         ↓
 CBOR numeric runtime messages
         ↓
-WSS
+MQTT over TLS
 ```
 
 Strings belong to developer interaction and configuration.

@@ -37,6 +37,8 @@ For C++ implementation and review, also follow:
 - `.agents/skills/cpp-code-quality/SKILL.md`: contracts, scope, and verification.
 - `.agents/skills/cpp-antipatterns/SKILL.md`: language and embedded hazards.
 - `.agents/skills/cpp-style/SKILL.md`: local C++11 readability and naming.
+- `.agents/skills/cpp-memory-management/SKILL.md`: allocation, phase ownership,
+  resource budgets and long-running reliability when touching those paths.
 
 Read the firmware references for the area being changed: `storage.md`,
 `protocol.md`, `datastreams.md`, and `testing.md` under
@@ -129,10 +131,11 @@ still need separate verification before claiming a RAM-only profile.
 ## Protocol, security, and compatibility
 
 - Keep Device Link schema-directed and deterministic: CDDL is authoritative,
-  complete frames are at most 512 bytes, and ESP8266 Link uses the verified
-  16,384-byte RX / 512-byte TX profile. OTA remains a separate 16,384-byte RX /
-  512-byte TX workload. Smaller TLS records require the documented endpoint proof,
-  not just small application frames.
+  complete frames are at most 512 bytes. For ESP8266 Link and OTA separately,
+  require 16,384-byte RX / 512-byte TX unless the endpoint bounds TLS records.
+  The managed profile selects the official edge's 2,048-byte RX contract; see
+  `packages/TRANSPORT.md`. Verify the endpoint independently of frame size.
+  Do not infer this guarantee for another host or OTA redirect.
 - Validate network-controlled bounds before processing. Keep real codecs
   host-testable and fuzzable; do not add a generic dynamic protocol DOM.
 - Do not log credentials, provisioning tokens, device secrets, or complete
@@ -163,8 +166,8 @@ cmake --build build/host
 ctest --test-dir build/host --output-on-failure
 scripts/check_flova_link_contract.sh
 scripts/check_flova_public_surface.sh
-scripts/check_esp8266_stack_usage.py
 pio run -e firmware-esp32 -e firmware-esp8266
+scripts/check_esp8266_stack_usage.py firmware-esp8266 firmware-esp32
 pio run -e datastream-api-esp32 -e datastream-api-esp8266
 python3 scripts/check_flova_memory.py firmware-esp32 firmware-esp8266
 python3 scripts/check_flova_memory.py --stock-dram firmware-esp8266

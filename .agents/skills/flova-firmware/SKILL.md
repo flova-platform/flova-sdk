@@ -97,7 +97,7 @@ Encode directly from typed application state into bounded transport buffers.
 
 Use compact numeric protocol fields and opcodes in hot paths.
 
-Read `references/protocol.md` before changing protocol framing, CBOR schemas, WSS behavior, message limits, or large-payload handling.
+Read `references/protocol.md` before changing protocol framing, CBOR schemas, MQTT/TLS behavior, message limits, or large-payload handling.
 
 ## Datastreams
 
@@ -114,6 +114,10 @@ ESP8266 supports a maximum of 64 active datastream runtime entries.
 Read `references/datastreams.md` before modifying datastream identity, binding, configuration, SDK declarations, or wire representation.
 
 ## Memory
+
+Apply `../cpp-memory-management/SKILL.md` to allocation and ownership changes.
+Account for simultaneous MQTT, protocol, pending-record and configuration storage.
+Use target layouts, not host sizes or sums from another profile.
 
 Treat runtime memory behavior as part of correctness.
 

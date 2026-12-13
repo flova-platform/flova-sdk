@@ -69,6 +69,11 @@ when the change touches those resources.
 
 ## Verification and review
 
+Before deletion distinguish private state from exported APIs, board variants
+and generated contracts. Trace macro-selected builds and callback registrations.
+Use linked evidence for size claims. For allocation or ownership changes apply
+`../cpp-memory-management/SKILL.md` and test recovery as well as success.
+
 Use the smallest relevant existing test target for iteration, then the affected
 host and target gates listed in `AGENTS.md`. For broad host validation:
 

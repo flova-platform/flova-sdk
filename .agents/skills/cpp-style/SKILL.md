@@ -9,6 +9,9 @@ Use this skill for the shape of the code. Follow [C++ code quality](../cpp-code-
 for contracts and verification, and [C++ antipatterns](../cpp-antipatterns/SKILL.md)
 for correctness hazards.
 
+- Group members by lifetime and keep transitions at the owning layer. Name
+  the last consumer when reusing scratch space. Prefer one validated
+  representation over keeping both raw and parsed input.
 - Keep one-line bodies for simple accessors and forwarders. Give validation,
   I/O, state updates, and failure returns their own lines. Keep statements that
   form a single transition together so their execution order is visible.

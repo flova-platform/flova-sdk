@@ -11,7 +11,7 @@ It is production-ready when bounded memory, parser safety, lifecycle correctness
 Test at minimum:
 
 - repeated connect/disconnect cycles
-- Wi-Fi loss during WSS operation
+- Wi-Fi loss during MQTT operation
 - router reboot
 - DNS failure
 - TLS handshake failure
@@ -19,7 +19,7 @@ Test at minimum:
 - server unavailable
 - authentication failure
 - server-side socket closure
-- malformed WebSocket frames
+- malformed MQTT packets and Link frames
 - truncated CBOR
 - malformed CBOR
 - maximum-sized valid frame
@@ -36,10 +36,14 @@ Test at minimum:
 Run at least:
 
 ```text
-10,000+ connect/reconnect cycles
+ctest --test-dir build/host -R 'link-recovery|settings-endurance|clock-boundaries' --output-on-failure
 ```
 
-Observe:
+The host gates exercise 100,000 sessions over ten simulated years, 10,000
+authentication refusals, session allocation failures and 10,000 live settings
+replacements. The clock jumps between sessions; this does not emulate RF,
+TLS fragmentation or physical flash endurance. For hardware acceptance run
+at least 10,000 reconnects and a separate 30-day soak on each board. Observe:
 
 ```text
 free heap

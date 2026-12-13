@@ -46,6 +46,11 @@ message's semantics. An arithmetic check alone is not full input validation.
 
 ## State, callbacks, and concurrency
 
+Check stalled DNS, partial TLS/MQTT opens, lost application responses after
+broker ACK, and a delayed worker completing after cancellation. A timer value
+of zero is valid, including after rollover. Do not keep a signed deadline
+armed across an unbounded idle period or rely on packet IDs never wrapping.
+
 - Do not mutate authoritative state, revisions, persistence, or outbound state
   before the hardware write succeeds. Preserve existing durability/ACK ordering.
 - Do not use a boolean cluster to conceal invalid lifecycle combinations. Use
