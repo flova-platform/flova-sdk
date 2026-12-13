@@ -1,3 +1,8 @@
+FlovaSDK 0.7.0 adds managed ESP32 Bluetooth provisioning and offline controls.
+Use `FlovaEsp32Ble device;` and prepare each board over USB with Flova Console
+or the PlatformIO hook. Existing manual-code BLE firmware must be updated and
+prepared before activation with the new Engine and Android app.
+
 FlovaSDK 0.6.4 fixes completion of asynchronous firmware installs on ESP32.
 
 FlovaSDK 0.6.3 centralizes retries for configuration acknowledgements and

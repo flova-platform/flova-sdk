@@ -487,6 +487,15 @@ class Device {
       if (states_[i].persistenceDirty) ok = savePersistence(states_[i]) && ok;
     return ok;
   }
+  void clearBluetoothControls() {
+    for (size_t i = 0; i < count_; ++i) states_[i].bluetooth = false;
+  }
+  void bluetoothControls(DatastreamId (&ids)[4]) const {
+    size_t n = 0;
+    for (size_t i = 0; i < count_ && n < 4; ++i)
+      if (states_[i].bluetooth) ids[n++] = states_[i].id;
+    while (n < 4) ids[n++] = FLOVA_INVALID_DATASTREAM_ID;
+  }
   size_t datastreamCount() const { return count_; }
   Scheduling scheduling(DatastreamId id) const {
     for (size_t i = 0; i < count_; ++i)
@@ -726,6 +735,8 @@ class Device {
       if (!current) current = named ? named : state(unit.data.datastream.key, type);
       if (!current) return false;
       current->id = unit.data.datastream.id;
+      current->bluetooth = unit.data.datastream.bluetooth;
+      if (current->bluetooth) current->offline = OfflinePolicy::KeepLatest;
       return true;
     }
     if (unit.kind == config::UnitKind::Safety) {
@@ -1083,6 +1094,7 @@ class Device {
     void* writeContext = nullptr;
     DatastreamId id = FLOVA_INVALID_DATASTREAM_ID;
     ValueType valueType : 3;
+    bool bluetooth = false;
     Mode mode : 2;
 #if FLOVA_ACTUATOR_CONTROL
     ActuatorControl* actuatorControl = nullptr;

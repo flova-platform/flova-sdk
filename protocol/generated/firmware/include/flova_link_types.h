@@ -433,6 +433,10 @@ struct datastream_record_datastream_mapping {
 	struct hardware_mapping datastream_record_datastream_mapping;
 };
 
+struct datastream_record_datastream_ble {
+	bool datastream_record_datastream_ble;
+};
+
 struct datastream_record {
 	uint64_t datastream_record_datastream_compact_id;
 	struct zcbor_string datastream_record_datastream_uuid;
@@ -446,6 +450,8 @@ struct datastream_record {
 	bool datastream_record_datastream_default_present;
 	struct datastream_record_datastream_mapping datastream_record_datastream_mapping;
 	bool datastream_record_datastream_mapping_present;
+	struct datastream_record_datastream_ble datastream_record_datastream_ble;
+	bool datastream_record_datastream_ble_present;
 };
 
 struct system_record_system_heartbeat_ms {

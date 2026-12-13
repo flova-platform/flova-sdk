@@ -45,23 +45,23 @@ responsibilities.
 
 ## Nearby control
 
-ESP32 only. Include `FlovaEsp32LocalControl.h` and call `nearby.run(board)`
-after `board.run()` as in [the lamp example](../test/esp32-local-control/main.cpp).
-The `esp32-local-control` environment requires `FLOVA_LED_RUNTIME_ID` (the LED's
-published numeric stream ID) and `FLOVA_LOCAL_CONTROL_CODE` (a quoted, unique,
-random 32-character lowercase hexadecimal string). Supply them in a private
-per-device build. Give the owner the code separately from the setup proof.
-Never reuse an Engine secret or deploy a shared code. Possession of this code
-authorizes local writes until it is rotated in firmware; rotate on transfer.
-Cloud revocation cannot reach a disconnected device.
+Use `FlovaEsp32Ble device;` and call `device.run()` continuously, even while
+waiting for USB preparation. See [the LED example](../examples/esp32-local-control/src/main.cpp).
+Publish up to four Bluetooth-enabled Boolean or numeric state controls on the
+device card. The SDK restores the authorized IDs from the applied configuration,
+starts nearby control after 15 seconds of Link loss, and stops on reconnect,
+maintenance or setup.
 
-Use a static allowlist of one to four Boolean or double state streams. Enable
-BLE on the matching Console card controls and use an offline policy such as
-`KeepLatest` for reporting after reconnect. Without the helper the service
-is absent. It requires an activated runtime with an applied configuration and
-15 seconds of Link loss. It stops on reconnect, setup or maintenance. It never
-configures Wi-Fi or issues cloud commands. Use a BLE-sized partition and RAM
-profile and verify concurrent TLS reconnect and Bluetooth on the actual board.
+Prepare each board once through Console or install the CLI with
+`pipx install ./tools/flova`. For PlatformIO add
+`extra_scripts = post:<sdk-path>/scripts/prepare_ble.py` to your environment.
+Run `flova login` with an organization key scoped to `templates:read`,
+`devices:write` and `provisioning:write`. Run `flova project link` in the project.
+Use `--device UUID` to bind an existing device. Otherwise upload matches by board
+or allocates a device. Retry interrupted preparation with `flova prepare --port PORT`.
+Keep activation QR output private. Transfer requires an erased, reflashed board
+and explicit rotation using Console or `--rotate-erased-board` with an explicit device.
+A disconnected board cannot learn about cloud revocation.
 
 `Flova-C-` plus the first eight UUID hex digits is a discovery hint only.
 The Security 1 `flova-control` endpoint accepts byte `01` for a fresh 16-byte

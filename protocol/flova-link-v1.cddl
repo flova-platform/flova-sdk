@@ -181,7 +181,8 @@ datastream-record = {
   ? datastream-minimum: 5 => typed-value,
   ? datastream-maximum: 6 => typed-value,
   ? datastream-default: 7 => typed-value,
-  ? datastream-mapping: 8 => hardware-mapping
+  ? datastream-mapping: 8 => hardware-mapping,
+  ? datastream-ble: 9 => bool
 }
 
 pin-reference = uint16 / tstr .size (1..64)

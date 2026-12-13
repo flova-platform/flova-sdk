@@ -62,6 +62,7 @@ struct Datastream {
   bool hasMaximum;
   bool hasDefault;
   bool hasMapping;
+  bool bluetooth;
   Value minimum;
   Value maximum;
   Value defaultValue;

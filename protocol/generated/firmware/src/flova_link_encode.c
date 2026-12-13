@@ -60,6 +60,7 @@ static bool encode_repeated_hardware_mapping_mapping_sample_ms(zcbor_state_t *st
 static bool encode_repeated_hardware_mapping_mapping_min_output_ms(zcbor_state_t *state, const struct hardware_mapping_mapping_min_output_ms *input);
 static bool encode_hardware_mapping(zcbor_state_t *state, const struct hardware_mapping *input);
 static bool encode_repeated_datastream_record_datastream_mapping(zcbor_state_t *state, const struct datastream_record_datastream_mapping *input);
+static bool encode_repeated_datastream_record_datastream_ble(zcbor_state_t *state, const struct datastream_record_datastream_ble *input);
 static bool encode_datastream_record(zcbor_state_t *state, const struct datastream_record *input);
 static bool encode_repeated_system_record_system_heartbeat_ms(zcbor_state_t *state, const struct system_record_system_heartbeat_ms *input);
 static bool encode_system_pin_reference(zcbor_state_t *state, const struct system_pin_reference_r *input);
@@ -647,12 +648,24 @@ static bool encode_repeated_datastream_record_datastream_mapping(
 	return res;
 }
 
+static bool encode_repeated_datastream_record_datastream_ble(
+		zcbor_state_t *state, const struct datastream_record_datastream_ble *input)
+{
+	zcbor_log("%s\r\n", __func__);
+
+	bool res = ((((zcbor_uint64_put(state, (9))))
+	&& (zcbor_bool_encode(state, (&(*input).datastream_record_datastream_ble)))));
+
+	log_result(state, res, __func__);
+	return res;
+}
+
 static bool encode_datastream_record(
 		zcbor_state_t *state, const struct datastream_record *input)
 {
 	zcbor_log("%s\r\n", __func__);
 
-	bool res = (((zcbor_map_start_encode(state, 9) && (((((zcbor_uint64_put(state, (0))))
+	bool res = (((zcbor_map_start_encode(state, 10) && (((((zcbor_uint64_put(state, (0))))
 	&& (zcbor_uint64_put(state, (0))))
 	&& (((zcbor_uint64_put(state, (1))))
 	&& ((((((((*input).datastream_record_datastream_compact_id <= UINT16_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
@@ -670,7 +683,8 @@ static bool encode_datastream_record(
 	&& (!(*input).datastream_record_datastream_minimum_present || encode_repeated_datastream_record_datastream_minimum(state, (&(*input).datastream_record_datastream_minimum)))
 	&& (!(*input).datastream_record_datastream_maximum_present || encode_repeated_datastream_record_datastream_maximum(state, (&(*input).datastream_record_datastream_maximum)))
 	&& (!(*input).datastream_record_datastream_default_present || encode_repeated_datastream_record_datastream_default(state, (&(*input).datastream_record_datastream_default)))
-	&& (!(*input).datastream_record_datastream_mapping_present || encode_repeated_datastream_record_datastream_mapping(state, (&(*input).datastream_record_datastream_mapping)))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_map_end_encode(state, 9))));
+	&& (!(*input).datastream_record_datastream_mapping_present || encode_repeated_datastream_record_datastream_mapping(state, (&(*input).datastream_record_datastream_mapping)))
+	&& (!(*input).datastream_record_datastream_ble_present || encode_repeated_datastream_record_datastream_ble(state, (&(*input).datastream_record_datastream_ble)))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_map_end_encode(state, 10))));
 
 	log_result(state, res, __func__);
 	return res;

@@ -38,11 +38,13 @@ struct ManagedClaim {
   static bool discard(Storage& storage) { return storage.remove("prov_pending"); }
 
   static PendingWrite accept(Storage& storage, ProvisioningHandoffImage& image,
-                             const ProvisioningHandoff& input, FlovaEntropySource& entropy) {
+                             const ProvisioningHandoff& input, FlovaEntropySource& entropy,
+                             FlovaProvisioningAdapter* adapter = nullptr) {
     memset(&image, 0, sizeof(image));
     if (!copyBounded(input.linkUrl, image.handoff.linkUrl, true) ||
         !copyBounded(input.token, image.handoff.token, true) ||
-        !generateSecret(image.handoff.linkSecret, entropy)) return PendingWrite::Invalid;
+        !(adapter ? adapter->linkSecret(image.handoff.token, image.handoff.linkSecret, entropy)
+                  : generateSecret(image.handoff.linkSecret, entropy))) return PendingWrite::Invalid;
     makeProvisioningImage(image.handoff, image);
     if (!storage.write("prov_pending", &image, sizeof(image))) return PendingWrite::WriteFailed;
     if (!read(storage, image)) return PendingWrite::VerifyFailed;

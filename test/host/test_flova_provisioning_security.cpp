@@ -3,7 +3,6 @@
 #include <FlovaProvisioningSecurity.h>
 
 int main() {
-  const bool development = FLOVA_ALLOW_UNAUTHENTICATED_PROVISIONING == 1;
   assert(flova::validSetupPassword(nullptr));
   assert(flova::validSetupPassword(FLOVA_SETUP_PASSWORD));
   assert(!flova::validSetupPassword(""));
@@ -18,7 +17,7 @@ int main() {
   assert(flova::validSetupProofOfPossession(text));
   text[64] = 'x'; text[65] = 0;
   assert(!flova::validSetupProofOfPossession(text));
-  assert(flova::validSetupProofOfPossession(nullptr) == development);
-  assert(flova::validSetupProofOfPossession("") == development);
+  assert(!flova::validSetupProofOfPossession(nullptr));
+  assert(!flova::validSetupProofOfPossession(""));
   assert(flova::validSetupProofOfPossession("device-unique-proof"));
 }

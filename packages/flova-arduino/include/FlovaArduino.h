@@ -792,7 +792,7 @@ class FlovaClient {
 
   FlovaProvisioningResponse acceptProvisioning(
       const flova::ProvisioningHandoff& input) {
-    switch (ManagedClaim::accept(storage_, pending_, input, entropy_)) {
+    switch (ManagedClaim::accept(storage_, pending_, input, entropy_, &provisioning_)) {
       case ManagedClaim::PendingWrite::Accepted: return FlovaProvisioningResponse::Accepted;
       case ManagedClaim::PendingWrite::Invalid: return FlovaProvisioningResponse::Invalid;
       case ManagedClaim::PendingWrite::WriteFailed:
@@ -1208,6 +1208,7 @@ class FlovaClient {
           return;
         }
 #endif
+        device_.clearBluetoothControls();
         hardware_.resetConfiguration();
         configurationWork_.sequence = 0;
         configurationWork_.phase = ConfigurationWorkPhase::Apply;

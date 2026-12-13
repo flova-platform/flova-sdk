@@ -27,7 +27,7 @@ class FlovaEsp32LocalControl final {
     FlovaStatusSnapshot status;
     board.status(status);
     const uint8_t* uuid = board.deviceUuid();
-    const bool offline = uuid && status.runtimeReady && status.configurationGeneration &&
+    const bool offline = allowed_[0] && uuid && status.runtimeReady && status.configurationGeneration &&
         !status.linkConnected && !status.maintenance && !board.restartRequired() && !board.provisioning();
     if (!offline || stopping_) {
       waiting_ = false;

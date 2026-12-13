@@ -16,6 +16,22 @@
     "description": "Wi-Fi setup and reconnection are managed by Flova."
   },
   {
+    "id": "esp32-local-control",
+    "name": "Bluetooth LED · ESP32",
+    "profile": "esp32-local-control",
+    "chip": "ESP32",
+    "source": "examples/esp32-local-control/src/main.cpp",
+    "requiredStreams": [
+      {
+        "key": "LED",
+        "type": "bool",
+        "direction": "writable"
+      }
+    ],
+    "managedSetup": true,
+    "description": "Prepare over USB, scan once in Flova Studio on Android and control GPIO 2."
+  },
+  {
     "id": "firmware-esp8266",
     "name": "LED starter · ESP8266",
     "profile": "firmware-esp8266",

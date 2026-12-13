@@ -1,6 +1,8 @@
 #pragma once
 
 #include <FlovaEsp32.h>
+#include <FlovaEsp32BleIdentity.h>
+#include <FlovaEsp32LocalControl.h>
 #include <FlovaEsp32BleProvisioning.h>
 
 #if defined(FLOVA_FIRMWARE_TARGET)
@@ -17,21 +19,36 @@
 
 class FlovaEsp32Ble final {
  public:
-  explicit FlovaEsp32Ble(const char* proofOfPossession = FLOVA_SETUP_PROOF_OF_POSSESSION)
+  FlovaEsp32Ble()
       : linkPlatform_(), link_(linkPlatform_, entropy_),
-        provisioning_(proofOfPossession), identity_(FLOVA_ESP32_BLE_TARGET),
-    client_(link_, provisioning_, network_, tlsClock_, identity_, storage_,
+        identity_(FLOVA_ESP32_BLE_TARGET),
+        client_(link_, provisioning_, network_, tlsClock_, identity_, storage_,
                 clock_, logger_, entropy_, hardware_) {
     client_.setFirmwareTarget(FLOVA_ESP32_BLE_TARGET);
     client_.setOtaProfile(FlovaOtaStrategy::Ab, FLOVA_ESP32_BLE_LAYOUT, true);
     client_.setOtaEnabled(true);
   }
 
-  bool begin() { return client_.begin(true); }
+  bool begin() {
+    if (!managed_.begin()) {
+      Serial.println("[flova] USB preparation required");
+      return false;
+    }
+    provisioning_.configure(managed_);
+    started_ = client_.begin(true);
+    return started_;
+  }
   bool logEvent(const char* code, const char* message = "") {
     return client_.logEvent(code, message);
   }
-  void run() { client_.run(); }
+  void run() {
+    managed_.poll();
+    if (!started_) return;
+    client_.run();
+    if (client_.restartRequired() && !customRestart_) ESP.restart();
+    client_.device().bluetoothControls(allowed_);
+    nearby_.run(*this);
+  }
   bool provisioning() const { return client_.provisioning(); }
   FlovaLifecycle lifecycle() const { return client_.lifecycle(); }
   bool connected() const { return client_.connected(); }
@@ -58,6 +75,7 @@ class FlovaEsp32Ble final {
     client_.setOtaProfile(strategy, bootLayoutVersion, rollbackCapable);
   }
   void setRestartHandler(FlovaRestartHandler handler, void* context = nullptr) {
+    customRestart_ = handler != nullptr;
     client_.setRestartHandler(handler, context);
   }
   bool restartRequired() const { return client_.restartRequired(); }
@@ -89,4 +107,9 @@ class FlovaEsp32Ble final {
   FlovaEsp32Identity identity_;
   ArduinoFlovaManualHardware hardware_;
   FlovaClient client_;
+  FlovaEsp32BleIdentity managed_;
+  DatastreamId allowed_[4] = {};
+  FlovaEsp32LocalControl nearby_{managed_.control, allowed_};
+  bool started_ = false;
+  bool customRestart_ = false;
 };

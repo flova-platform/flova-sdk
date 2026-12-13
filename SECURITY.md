@@ -14,14 +14,9 @@ use a device-unique 8–63 character WPA password. Pass it to the board class
 constructor or define `FLOVA_SETUP_PASSWORD` before including
 SDK headers. Supplied passwords outside that length range are rejected.
 
-BLE setup requires device-unique proof of possession
-(1–64 characters), passed to its constructor or defined through
-`FLOVA_SETUP_PROOF_OF_POSSESSION`. Missing BLE credentials fail setup closed;
-configured devices can still restore their saved sessions.
-
-`FLOVA_ALLOW_UNAUTHENTICATED_PROVISIONING=1` allows BLE setup without proof of
-possession for local development only; open SoftAP does not need this flag.
-Do not ship this flag or a shared setup password/proof.
+Use `FlovaEsp32Ble device;` for managed setup. Prepare each ESP32 over trusted USB.
+Engine and the board derive separate setup and control keys. Keep the activation QR private.
+Only transfer ownership after verified USB rotation. Protect access to the physical board and its NVS.
 Keep the provisioning window physically controlled.
 
 ## OTA

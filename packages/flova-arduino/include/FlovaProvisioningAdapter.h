@@ -5,6 +5,7 @@
 
 #include <FlovaDevice.h>
 #include <FlovaConfiguration.h>
+#include <FlovaProvisioningHandoff.h>
 
 enum class FlovaProvisioningResponse : uint8_t {
   Invalid,
@@ -20,6 +21,10 @@ typedef FlovaProvisioningResponse (*FlovaProvisioningHandler)(
 class FlovaProvisioningAdapter {
  public:
   virtual ~FlovaProvisioningAdapter() {}
+  virtual bool linkSecret(const char*, char (&output)[flova::kSecretTextBytes],
+                          FlovaEntropySource& entropy) {
+    return flova::generateSecret(output, entropy);
+  }
   virtual bool begin(FlovaProvisioningHandler, void*) { return true; }
   virtual void clearHandler() {}
   virtual void loop() {}

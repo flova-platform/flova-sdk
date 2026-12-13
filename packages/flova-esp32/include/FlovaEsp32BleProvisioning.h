@@ -8,6 +8,7 @@
 #include <wifi_provisioning/scheme_ble.h>
 
 #include <FlovaProvisioningAdapter.h>
+#include <FlovaEsp32BleIdentity.h>
 #include <FlovaProvisioningSecurity.h>
 #include <FlovaWifiProvisioning.h>
 
@@ -29,14 +30,22 @@ void ensureBleArduinoSupport();
 // FlovaClient perform durable handoff acceptance from the cooperative loop.
 class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
  public:
-  explicit FlovaEsp32BleProvisioning(
-      const char* proofOfPossession = FLOVA_SETUP_PROOF_OF_POSSESSION)
-      : proofValid_(flova::validSetupProofOfPossession(proofOfPossession)) {
+  FlovaEsp32BleProvisioning() : proofValid_(false) {
     flova::esp32::detail::ensureBleArduinoSupport();
-    if (proofOfPossession && strlen(proofOfPossession) <= sizeof(pop_) - 1) {
-      strncpy(pop_, proofOfPossession, sizeof(pop_) - 1);
-      pop_[sizeof(pop_) - 1] = 0;
-    }
+  }
+
+  void configure(FlovaEsp32BleIdentity& identity) {
+    identity_ = &identity;
+    const auto& proof = identity.setup;
+    const auto& tag = identity.tag;
+    proofValid_ = strlen(proof) == 32 && strlen(tag) == 12;
+    memcpy(pop_, proof, sizeof(proof));
+    memcpy(tag_, tag, sizeof(tag));
+  }
+
+  bool linkSecret(const char* token, char (&output)[flova::kSecretTextBytes],
+                  FlovaEntropySource&) override {
+    return identity_ && identity_->linkSecret(token, output);
   }
 
   bool begin(FlovaProvisioningHandler handler, void* context) override {
@@ -134,8 +143,7 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
                                sizeof(capabilities) / sizeof(capabilities[0]));
 
     char serviceName[24] = {};
-    snprintf(serviceName, sizeof(serviceName), "Flova-BLE-%06lX",
-             static_cast<unsigned long>(ESP.getEfuseMac() & 0xffffffUL));
+    snprintf(serviceName, sizeof(serviceName), "Flova-BLE-%s", tag_);
     if (wifi_prov_mgr_start_provisioning(
             WIFI_PROV_SECURITY_1, pop_[0] ? pop_ : nullptr, serviceName,
             nullptr) != ESP_OK) {
@@ -181,6 +189,7 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
   }
 
  private:
+  FlovaEsp32BleIdentity* identity_ = nullptr;
   static const uint32_t kCredentialSuccessGraceMs = 1500UL;
   static constexpr const char* kHandoffEndpoint = "flova-handoff";
   static constexpr const char* kStatusEndpoint = "flova-status";
@@ -301,6 +310,7 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
   FlovaProvisioningHandler handler_ = nullptr;
   void* context_ = nullptr;
   char pop_[65] = {};
+  char tag_[13] = {};
   bool proofValid_;
   char input_[768] = {};
   char lastError_[40] = {};

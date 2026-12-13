@@ -14,6 +14,8 @@ mkdir -p "$output_dir/src/adapters" \
   "$output_dir/extras/platformio/esp32/src" \
   "$output_dir/extras/platformio/esp8266/src" "$output_dir/scripts"
 
+cp "$repo_dir/scripts/prepare_ble.py" "$output_dir/scripts/"
+cp -R "$repo_dir/tools/flova" "$output_dir/scripts/cli"
 release_dir="$repo_dir/packages/flova-sdk-release"
 properties_version=$(sed -n 's/^version=//p' "$release_dir/library.properties")
 manifest_version=$(sed -n 's/^[[:space:]]*"version": "\([^"]*\)",/\1/p' "$release_dir/library.json")

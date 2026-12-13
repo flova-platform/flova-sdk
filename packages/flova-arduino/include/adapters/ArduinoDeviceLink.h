@@ -1354,6 +1354,8 @@ class ArduinoDeviceLink final {
             source.datastream_record_datastream_key.len >= FLOVA_TEXT_CAPACITY) return false;
         out.data.datastream.id = static_cast<DatastreamId>(source.datastream_record_datastream_compact_id);
         out.data.datastream.valueType = static_cast<uint8_t>(source.datastream_record_datastream_value_type);
+        out.data.datastream.bluetooth = source.datastream_record_datastream_ble_present &&
+            source.datastream_record_datastream_ble.datastream_record_datastream_ble;
         copyText(out.data.datastream.key, source.datastream_record_datastream_key);
         if (source.datastream_record_datastream_minimum_present) {
           if (!readConfigurationValue(out.data.datastream.minimum, source.datastream_record_datastream_minimum.datastream_record_datastream_minimum)) return false;
