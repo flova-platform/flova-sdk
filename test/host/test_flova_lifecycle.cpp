@@ -11,6 +11,7 @@
 #include <map>
 #include <string>
 #include <vector>
+#include "phase_allocations.h"
 
 HardwareSerial Serial;
 static uint32_t testNow = 1;
@@ -236,7 +237,7 @@ class TestLink final : public FlovaClientLink {
       const uint8_t* payload, size_t length, flova::config::Unit& output) override {
     if (settingsFixture) {
       // Borrow this fixture's payload after its generation envelope.
-      const size_t offset = payload[0] == 24 ? 2 : 1;
+      const size_t offset = payload[0] == 25 ? 3 : payload[0] == 24 ? 2 : 1;
       CHECK(length == 16 + offset);
       payload += offset;
       length -= offset;
@@ -303,7 +304,7 @@ class TestLink final : public FlovaClientLink {
     return true;
   }
   uint8_t configurationContentOffset(uint32_t generation) const override {
-    return settingsFixture ? (generation < 24 ? 1 : 2) : 0;
+    return settingsFixture ? (generation < 24 ? 1 : generation < 256 ? 2 : 3) : 0;
   }
   void setConfigurationGeneration(uint32_t generation) override {
     generation_ = generation;
@@ -427,11 +428,16 @@ struct SettingsTransfer {
       record.generation = generation;
       record.sequence = i;
       record.kind = i == 2 ? flova::config::RecordKind::System : flova::config::RecordKind::Parameter;
-      const size_t offset = generation < 24 ? 1 : 2;
+      const size_t offset = generation < 24 ? 1 : generation < 256 ? 2 : 3;
       record.length = 16 + offset;
       memset(record.body, 0, record.length);
       record.body[0] = generation < 24 ? generation : 24;
       if (offset == 2) record.body[1] = generation;
+      if (offset == 3) {
+        record.body[0] = 25;
+        record.body[1] = static_cast<uint8_t>(generation >> 8);
+        record.body[2] = static_cast<uint8_t>(generation);
+      }
       record.body[offset] = i + 1;
       record.body[offset + 1] = values[i];
       digest.addRecord(record);
@@ -455,6 +461,15 @@ struct SettingsTransfer {
       ++frame.messageId;
       link.configurationPending = true;
       client.run();
+      if (failAllocation && phase == FlovaLinkConfigurationPhase::Begin) {
+        CHECK(link.configurationPending && client.ready() && phaseAllocations == failAllocation);
+        testNow += 4999;
+        client.run();
+        CHECK(link.configurationPending && client.ready() && phaseAllocations == failAllocation);
+        failAllocation = 0;
+        ++testNow;
+        client.run();
+      }
       CHECK(!link.configurationPending);
       if (base && phase != FlovaLinkConfigurationPhase::End) {
         for (unsigned i = 0; i < begin.recordCount && link.lastReport.messageId != frame.messageId; ++i)
@@ -477,7 +492,7 @@ struct SettingsTransfer {
   }
 };
 
-void verifyLiveSettings() {
+void verifyLiveSettings(bool endurance = false) {
   TestStorage storage;
   seedRuntimeConfiguration(storage);
   FlovaLinkConfigurationStorage banks(storage, 64);
@@ -507,6 +522,18 @@ void verifyLiveSettings() {
     CHECK(link.lastState.generation == 2);
     const unsigned applies = hardware.applyCalls, resets = hardware.resetCalls;
     const unsigned disconnects = link.disconnects;
+
+    if (endurance) {
+      failAllocation = phaseAllocations + 1;
+      for (uint32_t generation = 3; generation < 10003; ++generation) {
+        const uint8_t expected = 10 + generation % 30;
+        SettingsTransfer(generation, expected, 60).deliver(client, link);
+        tick(client, 48);
+        CHECK(client.ready() && !client.restartRequired() && low.value() == expected);
+        CHECK(link.lastState.generation == generation && link.disconnects == disconnects);
+      }
+      return;
+    }
 
     const SettingsTransfer third(3, 25, 50);
     auto& frame = link.configuration;
@@ -1171,6 +1198,10 @@ void verifyOfflineLifecycleReplay() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc == 2 && strcmp(argv[1], "--settings-endurance") == 0) {
+    verifyLiveSettings(true);
+    return 0;
+  }
   if (argc == 2 && strcmp(argv[1], "--live-settings") == 0) {
     verifyLiveSettings();
     return 0;

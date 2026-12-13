@@ -54,7 +54,9 @@ class FlovaEsp8266Platform final : public FlovaArduinoPlatform {
       opening_ = false;
       flova::TlsHeapStats heap;
       const auto resources = flova::tlsResourceStatus(flova::TlsUse::Link, &heap);
-      flova::logTlsHeap("before Link", heap);
+#if FLOVA_LOGGING_ENABLED && FLOVA_LOG_LEVEL >= FLOVA_LOG_LEVEL_DEBUG
+      logLinkHeap("before Link");
+#endif
       if (resources != flova::TlsResourceStatus::Ready) {
         resourceUnavailable_ = true;
         linkError_ = flova::tlsResourceError(resources);
@@ -73,6 +75,9 @@ class FlovaEsp8266Platform final : public FlovaArduinoPlatform {
       const uint32_t started = millis();
       bool connected = false;
       connected = client_->connect(linkHost_, linkPort_);
+#if FLOVA_LOGGING_ENABLED && FLOVA_LOG_LEVEL >= FLOVA_LOG_LEVEL_DEBUG
+      logLinkHeap(connected ? "TLS open" : "TLS failed");
+#endif
       if (!connected) {
         linkError_ = "link_tls_failed";
         flova::logLinkTlsFailure(*client_);
@@ -96,6 +101,16 @@ class FlovaEsp8266Platform final : public FlovaArduinoPlatform {
     open_ = false;
   }
   bool resourceRecoveryRequired() const override { return resourceUnavailable_; }
+#if FLOVA_LOGGING_ENABLED && FLOVA_LOG_LEVEL >= FLOVA_LOG_LEVEL_DEBUG
+  void logLinkHeap(const char* stage) override {
+    const auto stats = flova::tlsHeapStats();
+    if (stats.dramFree < minHeap_) minHeap_ = stats.dramFree;
+    if (stats.dramMaxBlock < minBlock_) minBlock_ = stats.dramMaxBlock;
+    flova::logTlsHeap(stage, stats);
+    FLOVA_SERIAL_PRINTF_DEBUG("[flova] Link sampled_min_heap=%u sampled_min_block=%u\n",
+                              minHeap_, minBlock_);
+  }
+#endif
   const char* linkError() const override { return linkError_; }
   bool linkWriteBusy() const override {
     return writeOffset_ < writeLength_;
@@ -206,6 +221,10 @@ class FlovaEsp8266Platform final : public FlovaArduinoPlatform {
   }
 
  private:
+#if FLOVA_LOGGING_ENABLED && FLOVA_LOG_LEVEL >= FLOVA_LOG_LEVEL_DEBUG
+  uint32_t minHeap_ = UINT32_MAX;
+  uint32_t minBlock_ = UINT32_MAX;
+#endif
   bool createClient() {
     if (client_) return true;
     client_ = new (std::nothrow) BearSSL::WiFiClientSecure;

@@ -30,6 +30,7 @@
     }
   },
   "esp8266_phase_workspaces": {
+    "mqtt": 1828,
     "configuration": 2248,
     "transport": 2528,
     "pending_records": 1752

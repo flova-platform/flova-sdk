@@ -4,11 +4,31 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def phase_sizes(elf, limits):
+    """Use target DWARF layouts, never host pointer sizes or guessed phase sums."""
+    names = {'Workspace': 'transport', 'PendingRecords': 'pending_records',
+             'ConfigurationMemory': 'configuration', 'FlovaMqtt': 'mqtt'}
+    sizes = {}
+    info = subprocess.check_output(['readelf', '--debug-dump=info', str(elf)], text=True)
+    for name, size in re.findall(r'DW_AT_name[^\n]*: (\w+)\n[^\n]*DW_AT_byte_size\s*:\s*(\d+)', info):
+        if name in names:
+            key = names[name]
+            sizes[key] = max(sizes.get(key, 0), int(size))
+    for key, limit in limits.items():
+        if not sizes.get(key):
+            sys.exit(f'Missing target layout for {key}; rebuild firmware-esp8266 with build_src_flags = -g')
+        print(f'  {key}: {sizes[key]} / {limit} bytes')
+        if sizes[key] > limit:
+            sys.exit(f'Phase workspace exceeds reviewed limit: {key}')
+    return sizes
 
 
 def main():
@@ -57,11 +77,11 @@ def main():
             # filesystem, allocator fragmentation, and application heap costs.
             available = 81920 - dram
             tls = budgets['esp8266_bounded_tls'] if profile.get('tls_profile') == 'bounded' else budgets['esp8266_core_3_1_2']
-            work = budgets['esp8266_phase_workspaces']
+            work = phase_sizes(directory / 'firmware.elf', budgets['esp8266_phase_workspaces'])
             # All allocations below are additional to the linked static image.
             # Stock core frees X509 after handshake; it retains its TLS stack.
             connected = (tls['minimum_link_heap'] - tls['x509_context'] +
-                         work['transport'] + work['pending_records'])
+                         work['transport'] + work['mqtt'] + work['pending_records'])
             phases = {
                 'link_handshake': tls['minimum_link_heap'],
                 'connected': connected,

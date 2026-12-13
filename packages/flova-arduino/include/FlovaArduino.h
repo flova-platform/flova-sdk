@@ -606,7 +606,12 @@ class FlovaClient {
     output.ready = output.runtimeReady && device_.ready();
     output.restartReason = restartReason_;
     output.configurationGeneration = activeConfigurationGeneration_;
-    strncpy(output.errorCode, pending_.lastError,
+    const char* error = pending_.lastError;
+    if (!*error && configurationRetryPending_) error = "configuration_memory_unavailable";
+    if (!*error && output.runtimeReady && !output.linkConnected && !networkSetup_ &&
+        !output.maintenance && output.networkConnected && output.tlsReady)
+      error = link_.connectionError();
+    strncpy(output.errorCode, error,
             sizeof(output.errorCode) - 1);
     output.errorCode[sizeof(output.errorCode) - 1] = 0;
   }
@@ -1036,7 +1041,16 @@ class FlovaClient {
 #else
     if (!link_.configurationRecordPending()) return;
 #endif
-    if (!ensureConfigurationMemory()) return;
+    if (lifecycle_ == FlovaLifecycle::Runtime && !bootstrapping) {
+      // The queue still owns the frame. Never consume or acknowledge it until
+      // staging succeeds, and keep the active generation running during OOM.
+      if (configurationRetryPending_ && millis() - configurationFailedAt_ < 5000UL) return;
+      configurationRetryPending_ = !configurationMemory_.create(configurationStorage_);
+      if (configurationRetryPending_) {
+        configurationFailedAt_ = millis();
+        return;
+      }
+    } else if (!ensureConfigurationMemory()) return;
     if (configurationWork_.mode != ConfigurationWorkMode::None) return;
     configurationMemory_->record = FlovaLinkConfigurationRecord();
 #if defined(FLOVA_EXTERNAL_CONFIGURATION_ENABLED)
@@ -2192,10 +2206,13 @@ class FlovaClient {
 
   void releaseConfigurationMemory() {
     configurationMemory_.reset();
+    configurationRetryPending_ = false;
     configurationTransferActive_ = false;
     configurationDelta_ = ConfigurationDelta();
   }
   FlovaPhaseStorage<ConfigurationMemory> configurationMemory_;
+  uint32_t configurationFailedAt_ = 0;
+  bool configurationRetryPending_ = false;
   bool configurationTransferActive_ = false;
 #if defined(FLOVA_EXTERNAL_CONFIGURATION_ENABLED)
   bool externalConfigurationMode_ = false;

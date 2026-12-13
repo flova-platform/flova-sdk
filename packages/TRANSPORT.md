@@ -7,15 +7,35 @@ one worker; ESP8266 uses public stock BearSSL from the application loop.
 ## Ordering and lifetime
 
 All writes use one transport slot. Submission copies bytes; completion means the
-client accepted them, not that Engine acknowledged them. WebSocket control
-frames wait for the current frame. ESP32's receive ring stops reading when full,
+client accepted them, not that Engine acknowledged them. A broker PUBACK does
+not replace an Engine response. ESP32's receive ring stops reading when full,
 letting TCP apply backpressure. Cancellation invalidates the current generation;
 the worker closes it before allowing another connection. Destruction waits for
 worker completion.
 
 OTA enters maintenance, drains output with a five-second deadline, and waits for
 Link closure before allocating its HTTPS session. Failed drain aborts the OTA.
-During installation, local application processing may pause.
+During installation, local application processing may pause. Both ESP boards
+reuse the idle Link transmit buffer for OTA chunks. ESP32 rejects new Link
+opens until the OTA worker completes and its result is taken.
+
+## Resource ownership
+
+| Lifetime | Owner and release boundary |
+| --- | --- |
+| Device | Portable state and bounded queues stay resident. The transport keeps the validated host and port, not the original URL. |
+| Opening | TLS setup precedes MQTT allocation. A pending asynchronous open times out after 30 seconds; this cannot interrupt a blocking library call. |
+| Session | The codec workspace and MQTT object coexist. CONNECT serialization copies the will and client ID before topic buffers are reused. Disconnect releases the workspace after callback dispatch returns. |
+| Pending records | Received work may outlive transport close until drain or the next handshake. It cannot share the active MQTT or configuration buffer. |
+| Configuration | Runtime staging can overlap all session storage. If allocation fails the frame stays queued and unacknowledged, with another attempt after five seconds while the session survives. A lost session requires retransmission. |
+| Linux lookup | One resolver slot is shared with the worker. Cancellation does not reclaim a running lookup. Completion permits reuse; an outstanding lookup may outlive the facade. |
+
+The ESP8266 `--stock-dram` gate reads target type sizes from the firmware ELF,
+including MQTT. Its phase sums exclude allocator overhead, the network stack,
+trust anchors and other application allocations. Compare actual free memory,
+largest block and loop gaps at matching phases during hardware soak tests.
+
+## Configuration activation
 
 Runtime configuration keeps the previous A/B bank until a candidate is verified
 and promoted. When only declared setting values change, they are staged in the

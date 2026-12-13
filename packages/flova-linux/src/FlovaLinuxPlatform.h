@@ -37,14 +37,19 @@ class LinuxPlatform final : public FlovaArduinoPlatform {
 
   bool startLink(const char* host, uint16_t port) override {
     closeLink();
-    if (!host || !*host || !port) return false;
-    strncpy(host_, host, sizeof(host_) - 1);
+    if (!host || !*host || !port || strnlen(host, sizeof(Resolver::host)) == sizeof(Resolver::host))
+      return false;
     // Keep one worker slot across disconnects. A stalled system lookup cannot
     // block the caller or accumulate more workers on reconnect.
     if (resolver_ && !resolver_->done.load()) return false;
-    resolver_ = std::make_shared<Resolver>();
+    if (!resolver_) resolver_ = std::make_shared<Resolver>();
     const std::shared_ptr<Resolver> result = resolver_;
-    memcpy(result->host, host_, sizeof(host_));
+    // The previous worker's final access publishes done. Reuse its bounded
+    // slot only after that handoff, even if closeLink cancelled the attempt.
+    result->done.store(false);
+    result->failed = false;
+    result->addressLength = 0;
+    memcpy(result->host, host, strlen(host) + 1);
     resolverActive_ = true;
     std::thread([result, port]() {
       char service[8] = {};
@@ -55,6 +60,9 @@ class LinuxPlatform final : public FlovaArduinoPlatform {
       struct addrinfo* addresses = nullptr;
       if (getaddrinfo(result->host, service, &hints, &addresses) != 0 || !addresses) {
         result->failed = true;
+      } else if (!addresses->ai_addr || addresses->ai_addrlen > sizeof(result->address)) {
+        result->failed = true;
+        freeaddrinfo(addresses);
       } else {
         memcpy(&result->address, addresses->ai_addr, addresses->ai_addrlen);
         result->addressLength = static_cast<socklen_t>(addresses->ai_addrlen);
@@ -79,7 +87,10 @@ class LinuxPlatform final : public FlovaArduinoPlatform {
                        resolver_->addressProtocol);
       if (socket_ < 0) return FlovaLinkOpenStatus::Failed;
       const int flags = fcntl(socket_, F_GETFL, 0);
-      fcntl(socket_, F_SETFL, flags | O_NONBLOCK);
+      if (flags < 0 || fcntl(socket_, F_SETFL, flags | O_NONBLOCK) < 0) {
+        closeLink();
+        return FlovaLinkOpenStatus::Failed;
+      }
       const int result = connect(socket_, reinterpret_cast<struct sockaddr*>(&resolver_->address),
                                   resolver_->addressLength);
       if (result != 0 && errno != EINPROGRESS) {
@@ -92,8 +103,10 @@ class LinuxPlatform final : public FlovaArduinoPlatform {
     if (connecting_) {
       int error = 0;
       socklen_t length = sizeof(error);
-      if (getsockopt(socket_, SOL_SOCKET, SO_ERROR, &error, &length) != 0)
-        return FlovaLinkOpenStatus::InProgress;
+      if (getsockopt(socket_, SOL_SOCKET, SO_ERROR, &error, &length) != 0) {
+        closeLink();
+        return FlovaLinkOpenStatus::Failed;
+      }
       if (error == EINPROGRESS || error == EALREADY) return FlovaLinkOpenStatus::InProgress;
       if (error != 0) {
         closeLink();
@@ -104,16 +117,21 @@ class LinuxPlatform final : public FlovaArduinoPlatform {
     if (!ssl_) {
       ctx_ = SSL_CTX_new(TLS_client_method());
       if (!ctx_) return FlovaLinkOpenStatus::Failed;
-      SSL_CTX_set_min_proto_version(ctx_, TLS1_2_VERSION);
-      SSL_CTX_set_default_verify_paths(ctx_);
+      if (SSL_CTX_set_min_proto_version(ctx_, TLS1_2_VERSION) != 1 ||
+          SSL_CTX_set_default_verify_paths(ctx_) != 1) {
+        closeLink();
+        return FlovaLinkOpenStatus::Failed;
+      }
       SSL_CTX_set_verify(ctx_, SSL_VERIFY_PEER, nullptr);
       ssl_ = SSL_new(ctx_);
-      if (!ssl_) return FlovaLinkOpenStatus::Failed;
-      SSL_set_fd(ssl_, socket_);
-      SSL_set_tlsext_host_name(ssl_, host_);
+      if (!ssl_ || SSL_set_fd(ssl_, socket_) != 1 ||
+          SSL_set_tlsext_host_name(ssl_, resolver_->host) != 1) {
+        closeLink();
+        return FlovaLinkOpenStatus::Failed;
+      }
       SSL_set_verify(ssl_, SSL_VERIFY_PEER, nullptr);
       X509_VERIFY_PARAM* verify = SSL_get0_param(ssl_);
-      if (!verify || X509_VERIFY_PARAM_set1_host(verify, host_, 0) != 1) {
+      if (!verify || X509_VERIFY_PARAM_set1_host(verify, resolver_->host, 0) != 1) {
         closeLink();
         return FlovaLinkOpenStatus::Failed;
       }
@@ -210,7 +228,6 @@ class LinuxPlatform final : public FlovaArduinoPlatform {
   int socket_ = -1;
   bool connecting_ = false;
   bool tlsReady_ = false;
-  char host_[256] = {};
   struct Resolver {
     char host[256] = {};
     struct sockaddr_storage address = {};

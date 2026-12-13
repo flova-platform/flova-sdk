@@ -97,6 +97,10 @@ int main() {
   {
     Platform platform; Received received; FlovaMqtt mqtt(platform);
     connect(mqtt, received);
+    const std::string prefix = std::string("flova/v2/") + principal + "/" + epoch + "/";
+    const std::string packet(platform.writes[0].begin(), platform.writes[0].end());
+    if (packet.find(prefix + "offline") == std::string::npos ||
+        packet.find(std::string(principal) + ":" + epoch) == std::string::npos) return 1;
     const std::vector<uint8_t> binary = {0, 0xff, 0x80, 0, 42};
     const std::vector<uint8_t> wire = publication(down, binary);
     // The actual library must retain arbitrarily fragmented headers/bodies.
@@ -106,6 +110,8 @@ int main() {
     }
     assert(received.count == 1 && received.frame == binary);
     assert(mqtt.publish(binary.data(), binary.size()));
+    const std::string published(platform.writes.back().begin(), platform.writes.back().end());
+    if (published.find(prefix + "up") == std::string::npos) return 1;
     assert(!mqtt.publish(binary.data(), 513));
     const uint8_t ack[] = {0x40, 4, 0, 2, 0, 0};
     platform.incoming.insert(platform.incoming.end(), ack, ack + sizeof(ack));

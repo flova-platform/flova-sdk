@@ -1,5 +1,7 @@
 #pragma once
 
+#include <FlovaEsp8266StationRetry.h>
+
 #include <FlovaFlashLog.h>
 
 #include <ESP8266WiFi.h>
@@ -289,14 +291,28 @@ class FlovaEsp8266StoredNetwork final : public FlovaWifiNetworkRuntime {
 
   bool connectWifi(const flova::WifiRuntimeData& wifi) override {
     if (!flova::validWifiRuntimeData(wifi)) return false;
-    WiFi.persistent(false);
-    WiFi.mode((WiFi.getMode() & WIFI_AP) ? WIFI_AP_STA : WIFI_STA);
-    WiFi.setAutoReconnect(true);
-    WiFi.begin(wifi.ssid, wifi.password);
+    credentials_ = wifi;
+    retry_.poll(0, false);
+    // Accept the valid configuration even if the radio is temporarily down:
+    // returning false here would prevent the local device runtime from starting.
+    if (!startStation()) FLOVA_SERIAL_PRINTLN_WARN("[flova] Wi-Fi station start failed");
     return true;
   }
 
+  void serviceRecovery(uint32_t now, bool allowed) {
+    using Action = flova::detail::StationRetry::Action;
+    const Action action = retry_.poll(now, allowed && credentials_.ssid[0] && !connected() &&
+                                         !(WiFi.getMode() & WIFI_AP));
+    if (action == Action::None) return;
+    WiFi.persistent(false);
+    if (action == Action::Restart && !WiFi.enableSTA(false))
+      FLOVA_SERIAL_PRINTLN_WARN("[flova] Wi-Fi station stop failed");
+    const bool started = action == Action::Reconnect ? WiFi.reconnect() : startStation();
+    if (!started) FLOVA_SERIAL_PRINTLN_WARN("[flova] Wi-Fi recovery attempt failed");
+  }
+
   bool stop() override {
+    credentials_ = {};
     if (WiFi.getMode() & WIFI_STA) WiFi.disconnect(false);
     return true;
   }
@@ -305,15 +321,27 @@ class FlovaEsp8266StoredNetwork final : public FlovaWifiNetworkRuntime {
   const char* connectionError() const override {
     const wl_status_t status = WiFi.status();
     if (status == WL_NO_SSID_AVAIL) return "wifi_ap_not_found";
+    if (status == WL_WRONG_PASSWORD) return "wifi_auth_failed";
     if (status == WL_CONNECT_FAILED) return "wifi_auth_failed";
     return "network_timeout";
   }
   bool clearCredentials() override {
+    credentials_ = {};
     WiFi.disconnect(true);
     return storage_.remove("wifi") && storage_.remove("wifi_trial");
   }
 
  private:
+  bool startStation() {
+    WiFi.persistent(false);
+    if (!WiFi.mode((WiFi.getMode() & WIFI_AP) ? WIFI_AP_STA : WIFI_STA)) return false;
+    const bool automatic = WiFi.setAutoReconnect(true);
+    const wl_status_t status = WiFi.begin(credentials_.ssid, credentials_.password);
+    return automatic && status != WL_CONNECT_FAILED && status != WL_WRONG_PASSWORD;
+  }
+
+  flova::detail::StationRetry retry_;
+  flova::WifiRuntimeData credentials_ = {};
   FlovaEsp8266Storage& storage_;
 };
 

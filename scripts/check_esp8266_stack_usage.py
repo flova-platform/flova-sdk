@@ -6,7 +6,17 @@ import re
 from pathlib import Path
 
 
-ESP8266_LIMITS = (
+LINK_LIMITS = (
+    ("FlovaMqtt::connect", re.compile(r"FlovaMqtt::connect\("), 192),
+    ("ArduinoDeviceLink::startMqttSession", re.compile(r"ArduinoDeviceLink::startMqttSession\("), 384),
+    ("ArduinoDeviceLink::loop", re.compile(r"ArduinoDeviceLink::loop\("), 224),
+)
+
+ESP32_LIMITS = LINK_LIMITS + (
+    ("FlovaEsp32Platform::transferOta", re.compile(r"FlovaEsp32Platform::transferOta\("), 512),
+)
+
+ESP8266_LIMITS = LINK_LIMITS + (
     ("setup", re.compile(r"\bvoid setup\(\)$"), 128),
     ("ManagedClaim::accept", re.compile(r"ManagedClaim::accept\("), 384),
     ("startManagedClaim", re.compile(r"FlovaClient::startManagedClaim\("), 128),
@@ -50,14 +60,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "profiles", nargs="*", default=["firmware-esp8266"],
-        choices=["firmware-esp8266"],
+        choices=["firmware-esp8266", "firmware-esp32"],
     )
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     failed = False
     for target in args.profiles:
         directory = root / ".pio" / "build" / target
-        limits = ESP8266_LIMITS
+        limits = ESP8266_LIMITS if target == 'firmware-esp8266' else ESP32_LIMITS
         usages = {name: -1 for name, _, _ in limits}
         for path in directory.rglob("*.su"):
             for line in path.read_text(errors="replace").splitlines():

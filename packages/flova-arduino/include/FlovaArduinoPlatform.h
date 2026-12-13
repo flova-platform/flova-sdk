@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include <FlovaLinkStream.h>
+#include <FlovaFlashLog.h>
 
 #include <FlovaClientLink.h>
 
@@ -28,6 +29,9 @@ class FlovaArduinoPlatform : public FlovaLinkStream {
   virtual bool startLink(const char* host, uint16_t port) = 0;
   virtual FlovaLinkOpenStatus pollLink() = 0;
   virtual void closeLink() = 0;
+#if FLOVA_LOGGING_ENABLED && FLOVA_LOG_LEVEL >= FLOVA_LOG_LEVEL_DEBUG
+  virtual void logLinkHeap(const char*) {}
+#endif
   virtual const char* linkError() const { return "link_open_failed"; }
   virtual bool resourceRecoveryRequired() const { return false; }
   virtual bool linkWriteBusy() const { return false; }

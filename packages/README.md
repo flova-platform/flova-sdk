@@ -16,6 +16,20 @@ Both concrete classes expose the same typed application API; the application
 retains ownership of GPIO, sensors, and application work. `begin()` restores
 saved networking or starts SoftAP provisioning on a fresh device. These standard
 classes own Wi-Fi and managed restart policy starting with 0.5.0.
+During normal ESP8266 runtime, keep calling `run()` while offline. After 30 s
+without Wi-Fi the board requests a reconnect, after 90 s it rejoins using
+credentials retained in RAM, and after 180 s it restarts the station every
+90 s until connected. These retries do not reboot the MCU or rewrite saved
+credentials. Setup and maintenance suspend recovery. A Flova outage with Wi-Fi
+still connected only retries Link.
+
+Arduino Link allows 15 s for a runtime authentication response after sending
+the request. Check `FlovaStatusSnapshot::errorCode` while offline for the
+last failure (for example `link_auth_timeout` or `insufficient_tls_heap`).
+`tlsReady` indicates clock readiness, not a successful TLS handshake. Build
+with `-DFLOVA_LOG_LEVEL=FLOVA_LOG_LEVEL_DEBUG` for retry delays and ESP8266
+heap samples; sampled minima do not capture every allocation peak.
+
 `FlovaEsp32Ble` provides ESP32 with BLE setup. The device always uses its
 network connection for runtime Link traffic. See [nearby control](#nearby-control)
 for the separate optional fallback.

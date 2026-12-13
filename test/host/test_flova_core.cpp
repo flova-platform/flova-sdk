@@ -1120,6 +1120,38 @@ static bool verifyGuardrailAdmissionLimits() {
 }
 
 int main(int argc, char** argv) {
+  if (argc == 2 && !strcmp(argv[1], "--clock-boundaries")) {
+    TestClock clock;
+    TestLogger logger;
+    TestLink link;
+    TestStorage storage;
+    flova::Device device(link, storage, clock, logger);
+    clock.now = 0;
+    if (!device.begin()) return 1;
+    device.run();
+    device.run();
+    if (link.sends != 1 || link.last.kind != flova::MessageKind::TimeRequest) return 1;
+    flova::Message reply;
+    reply.kind = flova::MessageKind::TimeResponse;
+    flova::Value::copy(reply.commandId, link.last.commandId);
+    reply.timestamp = UINT64_MAX;
+    clock.now = 10;
+    link.inject(reply);
+    if (clock.utcValid() || device.diagnostics().clockSyncFailures != 1) return 1;
+    device.run();
+    reply.timestamp = 100000;
+    link.inject(reply);  // prior correlation ID
+    if (clock.utcValid()) return 1;
+    flova::Value::copy(reply.commandId, link.last.commandId);
+    clock.now += 30001;
+    link.inject(reply);
+    if (clock.utcValid() || device.diagnostics().clockSyncFailures != 2) return 1;
+    device.run();
+    flova::Value::copy(reply.commandId, link.last.commandId);
+    clock.now += 20;
+    link.inject(reply);
+    return clock.utcMilliseconds() == 100010 ? 0 : 1;
+  }
   if (argc == 2 && strcmp(argv[1], "--admission-limits") == 0)
     return verifyGuardrailAdmissionLimits() ? 0 : 1;
   if (argc == 2 && strcmp(argv[1], "--legacy-command-record") == 0)

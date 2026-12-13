@@ -26,14 +26,12 @@ class FlovaMqtt final {
     reset();
     if (!principal || !password || !epoch || strlen(principal) > 66 ||
         strlen(password) > 128 || strlen(epoch) != 16) return false;
-    const int up = snprintf(up_, sizeof(up_), "flova/v2/%s/%s/up", principal, epoch);
-    const int down = snprintf(down_, sizeof(down_), "flova/v2/%s/%s/down", principal, epoch);
-    const int will = snprintf(will_, sizeof(will_), "flova/v2/%s/%s/offline", principal, epoch);
-    const int id = snprintf(clientId_, sizeof(clientId_), "%s:%s", principal, epoch);
-    if (up < 0 || static_cast<size_t>(up) >= sizeof(up_) || down < 0 ||
-        static_cast<size_t>(down) >= sizeof(down_) || will < 0 ||
-        static_cast<size_t>(will) >= sizeof(will_) || id < 0 ||
-        static_cast<size_t>(id) >= sizeof(clientId_)) return false;
+    // CONNECT is serialized synchronously into tx_. Its will and client ID
+    // stop borrowing these buffers before the session topics are installed.
+    const int will = snprintf(up_, sizeof(up_), "flova/v2/%s/%s/offline", principal, epoch);
+    const int id = snprintf(down_, sizeof(down_), "%s:%s", principal, epoch);
+    if (will < 7 || static_cast<size_t>(will) >= sizeof(up_) ||
+        id < 0 || static_cast<size_t>(id) >= sizeof(down_)) return false;
     handler_ = handler;
     context_ = context;
     TransportInterface_t transport = {};
@@ -47,8 +45,8 @@ class FlovaMqtt final {
       return false;
     MQTTConnectInfo_t info = {};
     info.cleanSession = true;
-    info.pClientIdentifier = clientId_;
-    info.clientIdentifierLength = static_cast<uint16_t>(strlen(clientId_));
+    info.pClientIdentifier = down_;
+    info.clientIdentifierLength = static_cast<uint16_t>(id);
     info.keepAliveSeconds = 45;
     info.pUserName = principal;
     info.userNameLength = static_cast<uint16_t>(strlen(principal));
@@ -56,10 +54,15 @@ class FlovaMqtt final {
     info.passwordLength = static_cast<uint16_t>(strlen(password));
     MQTTPublishInfo_t willInfo = {};
     willInfo.qos = MQTTQoS1;
-    willInfo.pTopicName = will_;
-    willInfo.topicNameLength = static_cast<uint16_t>(strlen(will_));
+    willInfo.pTopicName = up_;
+    willInfo.topicNameLength = static_cast<uint16_t>(will);
     lastStatus_ = MQTT_FlovaStartCleanConnect(&mqtt_, &info, &willInfo);
     if (lastStatus_ != MQTTSuccess) return fail();
+    // The validated will ends in /offline. Both replacements are shorter.
+    const size_t prefix = static_cast<size_t>(will) - (sizeof("offline") - 1);
+    memcpy(down_, up_, prefix);
+    memcpy(down_ + prefix, "down", sizeof("down"));
+    memcpy(up_ + prefix, "up", sizeof("up"));
     awaitingConnack_ = true;
     openedAt_ = millis();
     return flush() || fail();
@@ -270,7 +273,7 @@ class FlovaMqtt final {
   uint32_t openedAt_ = 0;
   size_t connackLength_ = 0, connackRead_ = 0;
   uint8_t connackLengthBytes_ = 0;
-  char up_[112] = {}, down_[112] = {}, will_[112] = {}, clientId_[85] = {};
+  char up_[112] = {}, down_[112] = {};
   FrameHandler handler_ = nullptr;
   void* context_ = nullptr;
   bool connected_ = false, subscribed_ = false, failed_ = false, awaitingConnack_ = false;

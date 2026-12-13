@@ -117,6 +117,7 @@ int main(int argc, char** argv) {
   }
   if (argc == 1 || !strcmp(argv[1], "resolver")) {
     LinuxPlatform platform;
+    if (platform.startLink(std::string(256, 'x').c_str(), 8883)) return 1;
     blockResolver();
     assert(platform.startLink("old.invalid", 8883));
     waitForResolver(resolverEntered);

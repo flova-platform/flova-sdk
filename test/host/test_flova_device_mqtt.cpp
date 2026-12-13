@@ -1,10 +1,14 @@
 #include <adapters/ArduinoFlovaLink.h>
+#include <FlovaEsp8266StationRetry.h>
+#include <adapters/ArduinoFlovaServices.h>
 #include <flova_link_vectors.h>
 #include <assert.h>
 #include <stdlib.h>
 #include <deque>
 #include <string>
 #include <vector>
+
+#include "phase_allocations.h"
 
 HardwareSerial Serial;
 static uint32_t nowMs;
@@ -43,6 +47,7 @@ class Broker final : public FlovaArduinoPlatform {
     return slowOpen ? FlovaLinkOpenStatus::InProgress : FlovaLinkOpenStatus::Connected;
   }
   const char* linkError() const override { return "insufficient_tls_heap"; }
+  bool resourceRecoveryRequired() const override { return failOpen; }
   void closeLink() override { open = false; }
   bool linkWriteBusy() const override { return writeTicks != 0; }
   bool serviceLinkWrite() override { if (writeTicks) --writeTicks; return !failWrite; }
@@ -103,7 +108,7 @@ class Broker final : public FlovaArduinoPlatform {
     incoming.push_back(down.size() >> 8); incoming.push_back(down.size());
     incoming.insert(incoming.end(), down.begin(), down.end());
     incoming.push_back(nextDownlinkId >> 8); incoming.push_back(nextDownlinkId);
-    ++nextDownlinkId;
+    if (++nextDownlinkId == 0) ++nextDownlinkId;  // MQTT packet IDs exclude zero.
     incoming.push_back(0);
     incoming.insert(incoming.end(), frame, frame + length);
   }
@@ -213,6 +218,14 @@ static bool verifyHeartbeatAcrossReconnect(Entropy& entropy) {
   strcpy(heartbeat.firmwareTarget, "test-board");
   strcpy(heartbeat.otaBootLayoutVersion, "legacy");
   heartbeat.messageId = 100;
+  // Lose the first application ACK, as with a legacy peer. A later ACK
+  // must still enable timeout detection for this and subsequent sessions.
+  if (!link.publishHeartbeat(heartbeat)) return false;
+  poll();
+  nowMs += 30000;
+  poll();
+  if (link.connectionAttempts() != 1) return false;
+  ++heartbeat.messageId;
   if (!link.publishHeartbeat(heartbeat)) return false;
   const uint8_t empty = 0;
   broker.sendFrame(0x21, heartbeat.messageId, empty, cbor_encode_ping);
@@ -223,6 +236,8 @@ static bool verifyHeartbeatAcrossReconnect(Entropy& entropy) {
   poll();
   broker.open = false;
   nowMs += 5000;
+  poll();
+  nowMs += 1000;
   authenticateSession();
   const uint32_t attempts = link.connectionAttempts();
   if (attempts != 2) return false;
@@ -237,6 +252,121 @@ static bool verifyHeartbeatAcrossReconnect(Entropy& entropy) {
   nowMs += 5000;
   poll();
   return link.connectionAttempts() == attempts + 1;
+}
+
+static bool verifyStationRetry() {
+  using Retry = flova::detail::StationRetry;
+  using Action = Retry::Action;
+  Retry retry;
+  const uint32_t start = UINT32_MAX - 10000;
+  return retry.poll(start, true) == Action::None &&
+         retry.poll(start + 29999, true) == Action::None &&
+         retry.poll(start + 30000, true) == Action::Reconnect &&
+         retry.poll(start + 89999, true) == Action::None &&
+         retry.poll(start + 90000, true) == Action::Rejoin &&
+         retry.poll(start + 180000, true) == Action::Restart &&
+         retry.poll(start + 180001, true) == Action::None &&
+         retry.poll(start + 270000, false) == Action::None &&
+         retry.poll(start + 300000, true) == Action::None &&
+         retry.poll(start + 330000, true) == Action::Reconnect;
+}
+
+static bool verifyAllocationRecovery(Entropy& entropy) {
+  for (unsigned fail = 1; fail <= 3; ++fail) {
+    Broker broker;
+    ArduinoFlovaLink link(broker, entropy);
+    if (!link.configure("mqtts://mqtt.example:8883", "00112233-4455-6677-8899-aabbccddeeff",
+                        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") || !link.begin()) return false;
+    link.setConnectionAllowed(true);
+    phaseAllocations = 0;
+    failAllocation = fail;
+    for (unsigned i = 0; i < 32; ++i) link.poll();
+    if (phaseAllocations != fail || !broker.linkClosed() || !link.resourceRecoveryRequired() ||
+        link.applicationPaused() || link.connectionFailures() != 1) return false;
+    failAllocation = 0;
+    broker.incoming.clear();
+    nowMs += 15000;
+    for (unsigned i = 0; i < 32; ++i) link.poll();
+    if (broker.frames.empty() || link.resourceRecoveryRequired()) return false;
+    const struct auth_ok auth = {1700000000000ULL, 30000, 1};
+    broker.sendFrame(2, 0, auth, cbor_encode_auth_ok);
+    const unsigned allocated = phaseAllocations;
+    for (unsigned i = 0; i < 1000; ++i) link.poll();
+    if (broker.linkClosed() || *link.connectionError() || phaseAllocations != allocated) return false;
+  }
+  return true;
+}
+
+static bool verifyRuntimeRecovery(Entropy& entropy) {
+  Broker broker;
+  ArduinoFlovaLink link(broker, entropy);
+  nowMs = UINT32_MAX - 20000;
+  if (!link.configure("mqtts://mqtt.example:8883", "00112233-4455-6677-8899-aabbccddeeff",
+                      "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") || !link.begin()) return false;
+  link.setConnectionAllowed(true);
+  const auto poll = [&] { for (unsigned i = 0; i < 32; ++i) link.poll(); };
+  broker.failOpen = true;
+  poll();
+  if (!link.resourceRecoveryRequired() || strcmp(link.connectionError(), "insufficient_tls_heap") ||
+      !broker.linkClosed() || link.connectionAttempts() != 1) return false;
+  broker.failOpen = false;
+  nowMs += 14999;
+  poll();
+  if (link.connectionAttempts() != 1) return false;
+  ++nowMs;
+  poll();
+  if (link.resourceRecoveryRequired() || broker.frames.empty()) return false;
+  // Broker sends PUBACK, but engine is silent across millis() wrap.
+  nowMs += 14999;
+  poll();
+  if (link.connectionAttempts() != 2) return false;
+  ++nowMs;
+  poll();
+  if (link.connectionAttempts() != 2 || !broker.linkClosed() || link.connectionFailures() != 2 ||
+      strcmp(link.connectionError(), "link_auth_timeout")) return false;
+  nowMs += 2000;
+  poll();
+  if (link.connectionAttempts() != 3) return false;
+  const struct auth_ok auth = {1700000000000ULL, 30000, 1};
+  broker.sendFrame(2, 0, auth, cbor_encode_auth_ok);
+  poll();
+  if (*link.connectionError()) return false;
+  nowMs += 0x81000000U;
+  broker.open = false;
+  poll();
+  if (link.connectionAttempts() != 4) return false;
+  ArduinoFlovaClock clock;
+  const uint64_t start = clock.milliseconds();
+  const uint32_t step = 3153600;  // 100,000 sessions span ten 365-day years.
+  for (unsigned i = 0; i < 100000; ++i) {
+    broker.sendFrame(2, 0, auth, cbor_encode_auth_ok);
+    poll();
+    if (*link.connectionError() || broker.linkClosed() || !broker.incoming.empty()) return false;
+    broker.frames.clear();
+    nowMs += step;
+    if (clock.milliseconds() - start != static_cast<uint64_t>(i + 1) * step) return false;
+    broker.open = false;
+    poll();
+    if (link.connectionAttempts() != i + 5 || broker.frames.empty()) return false;
+  }
+  const uint8_t reason[] = "denied";
+  const zcbor_string rejection = {reason, sizeof(reason) - 1};
+  for (unsigned i = 0; i < 10000; ++i) {
+    broker.sendFrame(3, 0, rejection, cbor_encode_auth_error);
+    poll();
+    if (!broker.linkClosed() || strcmp(link.connectionError(), "link_auth_rejected")) return false;
+    broker.frames.clear();
+    nowMs += 60000;
+    poll();
+    if (broker.frames.empty()) return false;
+  }
+  broker.slowOpen = true;
+  link.disconnect();
+  poll();
+  nowMs += 30000;
+  poll();
+  return broker.linkClosed() && !link.applicationPaused() &&
+         !strcmp(link.connectionError(), "link_open_timeout");
 }
 
 static bool verifyConfigurationRebase(Entropy& entropy) {
@@ -270,6 +400,9 @@ static bool verifyConfigurationRebase(Entropy& entropy) {
 
 int main(int argc, char** argv) {
   Entropy entropy;
+  if (argc == 2 && strcmp(argv[1], "--recovery") == 0)
+    return verifyStationRetry() && verifyAllocationRecovery(entropy) && verifyHeartbeatAcrossReconnect(entropy) &&
+           verifyRuntimeRecovery(entropy) ? 0 : 1;
   if (argc == 2 && strcmp(argv[1], "--session-phases") == 0)
     return verifyComposedBootstrapPhases(entropy) ? 0 : 1;
   if (argc == 2 && strcmp(argv[1], "--settings-rebase") == 0)

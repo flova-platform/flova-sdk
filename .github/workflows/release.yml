@@ -82,7 +82,7 @@ jobs:
           pio run -e firmware-esp32 -e firmware-esp8266
           python3 scripts/check_flova_memory.py firmware-esp32 firmware-esp8266
           python3 scripts/check_flova_memory.py --stock-dram firmware-esp8266
-          scripts/check_esp8266_stack_usage.py firmware-esp8266
+          scripts/check_esp8266_stack_usage.py firmware-esp8266 firmware-esp32
           git diff --check
 
       - name: Validate exported SDK package
