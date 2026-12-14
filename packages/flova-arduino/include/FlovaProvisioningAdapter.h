@@ -26,6 +26,8 @@ class FlovaProvisioningAdapter {
     return flova::generateSecret(output, entropy);
   }
   virtual bool begin(FlovaProvisioningHandler, void*) { return true; }
+  // Persist invalidation before the reset command can be acknowledged.
+  virtual bool invalidateOfflineAccess() { return true; }
   virtual void clearHandler() {}
   virtual void loop() {}
   virtual bool startProvisioning() { return false; }

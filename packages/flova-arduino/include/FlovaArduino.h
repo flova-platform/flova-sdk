@@ -563,6 +563,7 @@ class FlovaClient {
   // application-owned network credentials remain outside this boundary.
   bool factoryReset() {
     if (networkSetup_) return false;
+    if (!provisioning_.invalidateOfflineAccess()) return false;
     if (!network_.stop() || !network_.clearCredentials()) return false;
     link_.disconnect();
     hardware_.failSafe();
@@ -795,6 +796,8 @@ class FlovaClient {
       return flova::WriteResult::noChange();
     if (!copy(self->factoryResetCommandId_, commandId))
       return flova::WriteResult::reject("factory_reset_invalid");
+    if (!self->provisioning_.invalidateOfflineAccess())
+      return flova::WriteResult::reject("storage_failed");
     const uint32_t now = millis();
     self->factoryResetRequestedAt_ = now ? now : 1;
     return flova::WriteResult::accept();

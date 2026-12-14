@@ -53,6 +53,9 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
     context_ = context;
     return handler_ != nullptr;
   }
+  bool invalidateOfflineAccess() override {
+    return identity_ && identity_->invalidateOfflineAccess();
+  }
   void clearHandler() override { handler_ = nullptr; context_ = nullptr; }
 
   void loop() override {
@@ -231,6 +234,7 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
       // callbacks cannot mutate the STA state re-entrantly. The reset clears
       // the failed credentials while retaining the BLE provisioning session.
       self->credentialFailurePending_ = true;
+      self->handoffReady_ = false;
     }
   }
 
@@ -243,6 +247,13 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
         static_cast<size_t>(length) >= sizeof(self->input_))
       return ESP_ERR_INVALID_ARG;
 
+    if (length == 110 && input[0] == 'E' && input[1] == '2') {
+      char response[300];
+      if (!self->identity_ || self->handoffReady_ ||
+          !self->identity_->enroll(input, length, response, sizeof(response)))
+        return ESP_ERR_INVALID_ARG;
+      return makeResponse(response, output, outputLength);
+    }
     memcpy(self->input_, input, static_cast<size_t>(length));
     self->input_[length] = 0;
     flova::ProvisioningHandoff handoff;
@@ -253,6 +264,8 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
                           output, outputLength);
     }
 
+    if (!self->identity_ || !self->identity_->accepts(handoff.token))
+      return ESP_ERR_INVALID_ARG;
     self->handoff_ = handoff;
     self->handoffReady_ = true;
     self->attempted_ = false;

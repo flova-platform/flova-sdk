@@ -14,9 +14,10 @@
 
 class FlovaEsp32Storage : public flova::Storage {
  public:
+  void useBluetoothStorage() { if (!ready_) namespace_ = "flova-ble-v2"; }
   bool begin() override {
     if (ready_) return true;
-    ready_ = preferences_.begin("flova", false);
+    ready_ = preferences_.begin(namespace_, false);
     return ready_;
   }
   bool read(const char* key, void* output, size_t size) override {
@@ -53,6 +54,7 @@ class FlovaEsp32Storage : public flova::Storage {
  private:
   static const size_t kMaximumRecordBytes = 16384;
   Preferences preferences_;
+  const char* namespace_ = "flova";
   bool ready_ = false;
 };
 

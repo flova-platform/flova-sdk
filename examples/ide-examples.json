@@ -29,7 +29,7 @@
       }
     ],
     "managedSetup": true,
-    "description": "Prepare over USB, scan once in Flova Studio on Android and control GPIO 2."
+    "description": "Flash the board, scan the activation QR in Flova App and verify the blinking LED on GPIO 2."
   },
   {
     "id": "firmware-esp8266",

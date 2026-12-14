@@ -11,7 +11,7 @@ void setup() {
   pinMode(kLedPin, OUTPUT);
   setLed(false);
   FLOVA_ON_WRITE(led, setLed);
-  device.begin();
+  device.begin(kLedPin);
 }
 
 void loop() {

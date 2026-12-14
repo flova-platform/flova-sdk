@@ -29,11 +29,12 @@ class FlovaEsp32Ble final {
     client_.setOtaEnabled(true);
   }
 
-  bool begin() {
-    if (!managed_.begin()) {
-      Serial.println("[flova] USB preparation required");
+  bool begin(int pairingLed = 2) {
+    if (!managed_.begin(pairingLed)) {
+      Serial.println("[flova] Bluetooth identity initialization failed");
       return false;
     }
+    if (managed_.automatic()) storage_.useBluetoothStorage();
     provisioning_.configure(managed_);
     started_ = client_.begin(true);
     return started_;
@@ -47,7 +48,7 @@ class FlovaEsp32Ble final {
     client_.run();
     if (client_.restartRequired() && !customRestart_) ESP.restart();
     client_.device().bluetoothControls(allowed_);
-    nearby_.run(*this);
+    if (managed_.control[0]) nearby_.run(*this);
   }
   bool provisioning() const { return client_.provisioning(); }
   FlovaLifecycle lifecycle() const { return client_.lifecycle(); }
