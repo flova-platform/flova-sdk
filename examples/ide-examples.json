@@ -29,7 +29,7 @@
       }
     ],
     "managedSetup": true,
-    "description": "Flash the board, scan the activation QR in Flova App and verify the blinking LED on GPIO 2."
+    "description": "Flash the board, select your device in Flova App and choose Wi-Fi."
   },
   {
     "id": "firmware-esp8266",

@@ -108,8 +108,3 @@ add_flova_logging_test(flova-logging-all-test)
 target_compile_definitions(flova-logging-all-test PRIVATE FLOVA_LOG_LEVEL=FLOVA_LOG_LEVEL_TRACE)
 add_flova_logging_test(flova-logging-disabled-test)
 target_compile_definitions(flova-logging-disabled-test PRIVATE FLOVA_LOGGING_ENABLED=0)
-
-add_executable(flova-optical-test test_optical_pairing.cpp)
-target_include_directories(flova-optical-test PRIVATE
-  ${PROJECT_SOURCE_DIR}/packages/flova-esp32/include)
-add_test(NAME flova-optical-test COMMAND flova-optical-test)

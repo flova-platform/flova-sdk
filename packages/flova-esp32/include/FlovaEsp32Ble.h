@@ -29,8 +29,9 @@ class FlovaEsp32Ble final {
     client_.setOtaEnabled(true);
   }
 
-  bool begin(int pairingLed = 2) {
-    if (!managed_.begin(pairingLed)) {
+  // Optional first-claim policy runs on the BLE task; never block here.
+  bool begin(int pairingLed = -1, bool (*allowEnrollment)() = nullptr) {
+    if (!managed_.begin(pairingLed, allowEnrollment)) {
       Serial.println("[flova] Bluetooth identity initialization failed");
       return false;
     }

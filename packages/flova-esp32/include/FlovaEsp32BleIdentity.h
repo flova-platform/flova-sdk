@@ -8,7 +8,6 @@
 #include <mbedtls/ecdh.h>
 #include <mbedtls/sha256.h>
 #include <bootloader_random.h>
-#include "FlovaOpticalPairing.h"
 
 class FlovaEsp32BleIdentity {
  public:
@@ -16,27 +15,27 @@ class FlovaEsp32BleIdentity {
   char control[33] = {};
   char tag[13] = {};
 
-  bool begin(int ledPin) {
+  bool begin(int ledPin, bool (*allowEnrollment)()) {
     if (!store_.begin("flova-ble", false)) return false;
     if (store_.isKey("root")) {
       return store_.getBytes("root", root_, sizeof(root_)) == sizeof(root_) &&
              derive("setup", setup, 16) && derive("control", control, 16) &&
              derive("discovery", tag, 6);
     }
-    if (ledPin < 0 || !GPIO_IS_VALID_OUTPUT_GPIO(ledPin)) return false;
+    if (ledPin >= 0 && !GPIO_IS_VALID_OUTPUT_GPIO(ledPin)) return false;
+    pairing_ = true;
+    allowEnrollment_ = allowEnrollment;
     pin_ = ledPin;
-    pinMode(pin_, OUTPUT);
+    if (pin_ >= 0) pinMode(pin_, OUTPUT);
     // Called before the provisioning adapter starts Wi-Fi or Bluetooth.
-    uint8_t seed[16], digest[32];
+    uint8_t randomTag[6];
     bootloader_random_enable();
-    esp_fill_random(seed, sizeof(seed));
+    esp_fill_random(randomTag, sizeof(randomTag));
     const bool identityReady = ensurePrivateKey();
     bootloader_random_disable();
     if (!identityReady) return false;
-    if (mbedtls_sha256_ret(seed, sizeof(seed), digest, 0)) return false;
-    hex(seed, sizeof(seed), setup);
-    hex(digest, 6, tag);
-    optical_.start(seed, millis());
+    hex(randomTag, sizeof(randomTag), tag);
+    tag[0] = 'N';  // New board; enrolled tags are entirely hexadecimal.
     return true;
   }
 
@@ -50,18 +49,28 @@ class FlovaEsp32BleIdentity {
   }
 
   bool automatic() { return pairing() || store_.isKey("private"); }
-  bool pairing() const { return pin_ >= 0; }
+  bool pairing() const { return pairing_; }
 
   void poll() {
-    if (!pairing()) return;
+    if (!pairing() || pin_ < 0) return;
     const uint32_t now = millis();
-    if (optical_.expired(now)) ESP.restart();
-    digitalWrite(pin_, optical_.on(now) ? HIGH : LOW);
+    const uint32_t elapsed = now - failedAt_;
+    const bool on = failed_ && elapsed < 900 ? elapsed % 300 < 150
+                                             : (now / (connecting_ ? 125 : 750)) % 2;
+    digitalWrite(pin_, on ? HIGH : LOW);
+  }
+
+  void wifiAttempt(bool failed) {
+    failedAt_ = millis();
+    failed_ = failed;
+    connecting_ = !failed;
   }
 
   // E2 || uncompressed P-256 public key || session token, over Security 1.
-  bool enroll(const uint8_t* input, size_t size, char* response, size_t capacity) {
-    if (!pairing() || size != 110 || input[2] != 4 || optical_.expired(millis())) return false;
+  bool enroll(uint32_t session, const uint8_t* input, size_t size, char* response, size_t capacity) {
+    if (!pairing() || size != 110 || input[2] != 4) return false;
+    if (allowEnrollment_ && !allowEnrollment_()) return false;
+    session_ = session;
     pending_ = false;
     char hw[19];
     snprintf(hw, sizeof(hw), "esp32-%012llx", ESP.getEfuseMac());
@@ -77,6 +86,10 @@ class FlovaEsp32BleIdentity {
     return pending_;
   }
 
+  bool acceptsHandoff(uint32_t session, const char* token) const {
+    return !pairing() || (session == session_ && accepts(token));
+  }
+
   bool accepts(const char* token) const {
     return !pairing() || (pending_ && !strcmp(token_, token));
   }
@@ -86,8 +99,8 @@ class FlovaEsp32BleIdentity {
     if (pairing()) {
       if (!derive("control", control, 16) ||
           store_.putBytes("root", root_, sizeof(root_)) != sizeof(root_)) return false;
-      digitalWrite(pin_, LOW);
-      pin_ = -1;
+      if (pin_ >= 0) digitalWrite(pin_, LOW);
+      pairing_ = false;
     }
     char purpose[49];
     snprintf(purpose, sizeof(purpose), "link:%s", token);
@@ -99,7 +112,11 @@ class FlovaEsp32BleIdentity {
 
  private:
   Preferences store_;
-  FlovaOpticalPairing optical_;
+  bool pairing_ = false;
+  bool (*allowEnrollment_)() = nullptr;
+  uint32_t session_ = 0;
+  volatile bool connecting_ = false, failed_ = false;
+  volatile uint32_t failedAt_ = 0;
   int pin_ = -1;
   bool pending_ = false;
   char token_[44] = {};
