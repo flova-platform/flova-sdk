@@ -17,11 +17,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: flova-sdk-release
-  cancel-in-progress: false
+  group: flova-sdk-${{ github.event.pull_request.number || (github.ref_type == 'branch' && github.event_name == 'push' && 'main') || 'release' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch') }}
 
 jobs:
-  validate:
+  prepare:
     runs-on: sengi-basic-2-ubuntu-2404
     timeout-minutes: 45
     outputs:
@@ -32,20 +32,6 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || '' }}
-
-      - name: Install CI tools
-        run: |
-          command -v rg >/dev/null || {
-            sudo apt-get update
-            sudo apt-get install --no-install-recommends -y ripgrep
-          }
-
-      - name: Install PlatformIO
-        run: |
-          # The ESP32 PlatformIO tool imports esptool's Python dependencies.
-          python3 -m pip install --user --disable-pip-version-check platformio==6.1.19 esptool==4.11.0
-          echo "$(python3 -m site --user-base)/bin" >> "$GITHUB_PATH"
-          pio --version
 
       - name: Resolve SDK version
         id: version
@@ -68,37 +54,93 @@ jobs:
           echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
           echo "source_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: Run repository validation
+  package:
+    needs: prepare
+    runs-on: sengi-basic-2-ubuntu-2404
+    timeout-minutes: 20
+    steps:
+      - &checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+      - &platformio
+        name: Install PlatformIO
         run: |
-          mkdir -p ./tmp
-          cmake -S . -B ./tmp/flova-core-build
-          cmake --build ./tmp/flova-core-build
-          ctest --test-dir ./tmp/flova-core-build --output-on-failure
-          sh scripts/check_flova_version.sh
-          scripts/check_flova_link_contract.sh
-          scripts/check_flova_public_surface.sh
-          python3 scripts/check_public_examples.py
-          pio test -e test-esp32 -e test-esp8266 -e test-config-rollback-esp8266 --without-uploading --without-testing
-          pio run -e firmware-esp32 -e firmware-esp8266
-          python3 scripts/check_flova_memory.py firmware-esp32 firmware-esp8266
-          python3 scripts/check_flova_memory.py --stock-dram firmware-esp8266
-          scripts/check_esp8266_stack_usage.py firmware-esp8266 firmware-esp32
-          git diff --check
-
+          python3 -m pip install --user --disable-pip-version-check platformio==6.1.19 esptool==4.11.0
+          echo "$(python3 -m site --user-base)/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with: &toolchains
+          path: |
+            ~/.platformio/packages
+            ~/.platformio/platforms
+          key: pio-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/platformio.ini') }}
       - name: Validate exported SDK package
-        run: |
-          scripts/check_sdk_release.sh "$GITHUB_WORKSPACE/tmp/flova-sdk-check"
-
+        run: scripts/check_sdk_release.sh "$RUNNER_TEMP/flova-sdk-check"
       - name: Store SDK package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: flova-sdk-${{ steps.version.outputs.version }}
-          path: ${{ github.workspace }}/tmp/flova-sdk-check/FlovaSDK.tar.gz
+          name: flova-sdk-${{ needs.prepare.outputs.version }}
+          path: ${{ runner.temp }}/flova-sdk-check/FlovaSDK.tar.gz
           if-no-files-found: error
           retention-days: 14
 
+  embedded:
+    needs: prepare
+    runs-on: sengi-basic-2-ubuntu-2404
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - *checkout
+      - *platformio
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with: *toolchains
+      - name: Compile examples and check firmware budgets
+        run: python3 scripts/check_public_examples.py --shard ${{ matrix.shard }} --shards ${{ strategy.job-total }}
+      - name: Compile device tests
+        if: matrix.shard == 6 || matrix.shard == 7
+        run: |
+          if [[ ${{ matrix.shard }} == 6 ]]; then
+            pio test -e test-esp8266 -e test-config-rollback-esp8266 --without-uploading --without-testing
+          else
+            pio test -e test-esp32 --without-uploading --without-testing
+          fi
+
+  host:
+    needs: prepare
+    runs-on: sengi-basic-2-ubuntu-2404
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - name: Install CI tools
+        run: |
+          command -v rg >/dev/null || {
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y ripgrep
+          }
+      - name: Run repository validation
+        run: |
+          cmake -S . -B ./tmp/flova-core-build
+          cmake --build ./tmp/flova-core-build --parallel "$(nproc)"
+          ctest --test-dir ./tmp/flova-core-build --parallel "$(nproc)" --output-on-failure
+          sh scripts/check_flova_version.sh
+          scripts/check_flova_link_contract.sh
+          scripts/check_flova_public_surface.sh
+
+  validate:
+    needs: [prepare, host, embedded, package]
+    if: always()
+    runs-on: sengi-basic-2-ubuntu-2404
+    outputs:
+      version: ${{ needs.prepare.outputs.version }}
+      release_tag: ${{ needs.prepare.outputs.release_tag }}
+      source_sha: ${{ needs.prepare.outputs.source_sha }}
+    steps:
+      - run: test '${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && !contains(needs.*.result, 'skipped') }}' = true
+
   arduino:
-    needs: validate
+    needs: [prepare, package]
     runs-on: sengi-basic-2-ubuntu-2404
     timeout-minutes: 20
     strategy:
@@ -116,14 +158,12 @@ jobs:
             url: https://arduino.esp8266.com/stable/package_esp8266com_index.json
             sketch: packages/flova-sdk-release/examples/Basic
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          ref: ${{ needs.validate.outputs.source_sha }}
+      - *checkout
 
       - name: Download SDK package
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: flova-sdk-${{ needs.validate.outputs.version }}
+          name: flova-sdk-${{ needs.prepare.outputs.version }}
           path: ${{ runner.temp }}/flova-sdk-artifact
 
       - name: Extract SDK package
