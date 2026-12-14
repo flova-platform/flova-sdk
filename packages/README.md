@@ -10,6 +10,8 @@ These directories are reusable libraries, not application entry points.
 | `flova-esp32` | ESP32 socket/TLS/OTA, setup provisioning, runtime network, boot/storage policy, identity, pin policy, and board composition | Portable SDK semantics or provisioning-owned runtime connectivity |
 | `flova-esp8266` | ESP8266 BearSSL/socket/OTA, resource policy, setup provisioning, runtime network, boot/storage, identity, pin policy, and board composition | Portable SDK semantics or provisioning-owned runtime connectivity |
 
+Read the [Link v2 upgrade guide](../protocol/README.md#upgrading-to-link-v2) before changing firmware or Engine.
+
 Arduino users who want to keep their own application code should install the
 matching board package and include `<FlovaEsp32.h>` or `<FlovaEsp8266.h>`.
 Both concrete classes expose the same typed application API; the application
@@ -36,8 +38,8 @@ for the separate optional fallback.
 Configuration commit acknowledges durable storage. ESP32 and ESP8266 Arduino
 apps with declared settings can activate a verified settings-only generation
 without rebooting or reconnecting. `FLOVA_PARAMETER_CAPACITY` sizes both the
-setting registry and live-update staging area. Defaults are 8 for ESP32 and 4
-for ESP8266. Override it across the whole firmware build (for example,
+setting registry and live-update staging area. Managed ESP builds default to zero
+settings. Override it across the whole firmware build (for example,
 `-DFLOVA_PARAMETER_CAPACITY=12`) and verify available RAM, configuration bank
 space and record count before rollout. Read `Setting::value()` when used; an app
 that copies the value at startup will not see later changes. Datastream, safety,

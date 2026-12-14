@@ -54,7 +54,6 @@ enum class FlovaLinkMessageType : uint8_t {
   ConfigurationEnd,
   ConfigurationReport,
   BootstrapCommitted,
-  DatastreamBound,
   OtaOffer,
   OtaReport,
   TimeRequest,
@@ -95,7 +94,6 @@ struct FlovaLinkStateReading {
 
 struct FlovaLinkStateBatch {
   uint64_t messageId;
-  uint32_t configurationGeneration;
   uint8_t count;
   FlovaLinkStateReading readings[FLOVA_LINK_MAX_STATE_READINGS];
 };
@@ -103,7 +101,6 @@ struct FlovaLinkStateBatch {
 struct FlovaLinkCommand {
   FlovaLinkId commandId;
   FlovaLinkId correlationId;
-  uint32_t configurationGeneration;
   uint32_t desiredVersion;
   DatastreamId datastreamId;
   bool isUserCommand;
@@ -113,7 +110,10 @@ struct FlovaLinkCommand {
 #if FLOVA_OFFLINE_GUARDRAIL_CAPACITY
   uint64_t guardrailLatch;
 #endif
-  FlovaLinkValue value;
+  union {
+    FlovaLinkValue value;
+    char unresolvedKey[FLOVA_MAX_DATASTREAM_KEY_LENGTH + 1];
+  };
 };
 
 struct FlovaLinkCommandResult {
@@ -124,7 +124,10 @@ struct FlovaLinkCommandResult {
   DatastreamId datastreamId;
   FlovaLinkResultStatus status;
   bool duplicate;
-  FlovaLinkValue value;
+  union {
+    FlovaLinkValue value;
+    char unresolvedKey[FLOVA_MAX_DATASTREAM_KEY_LENGTH + 1];
+  };
   char errorCode[FLOVA_LINK_TEXT_BYTES];
 };
 
@@ -243,11 +246,6 @@ struct FlovaLinkInboundMessage {
     FlovaLinkBootstrapCommitted bootstrapCommitted;
     FlovaLinkOtaOffer otaOffer;
     FlovaLinkTimeResponse timeResponse;
-    struct {
-      uint32_t generation;
-      uint8_t count;
-      DatastreamId ids[FLOVA_MAX_ACTIVE_DATASTREAMS];
-    } datastreamBound;
   } body;
 };
 

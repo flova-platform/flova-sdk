@@ -1,9 +1,9 @@
 # Flova Link protocol assets
 
-This directory contains the versioned Flova Link v1 wire contract and the
+This directory contains the versioned Flova Link v2 wire contract and the
 firmware artifacts derived from it. Keep the ownership order below clear:
 
-1. [`flova-link-v1.cddl`](flova-link-v1.cddl) is the authoritative wire schema.
+1. [`flova-link-v2.cddl`](flova-link-v2.cddl) is the authoritative wire schema.
    It defines message types, field shapes, bounds, and the deterministic CBOR
    profile.
 2. [`message-types.csv`](message-types.csv) is a human-readable message
@@ -16,6 +16,36 @@ firmware artifacts derived from it. Keep the ownership order below clear:
    inputs, not hand-maintained protocol definitions.
 5. [`zcbor-requirements.txt`](zcbor-requirements.txt) records the manually
    installed generator version used to refresh the checked-in codecs.
+
+## Upgrading to Link v2
+
+Every MQTT/TLS frame uses version 2 in the second byte of its 12-byte header.
+The complete frame limit remains 512 bytes. STATE, COMMAND, COMMAND_RESULT,
+scheduling declarations and guardrail reports carry exact UTF-8 keys of 1–48
+bytes. Factory reset has its own opcode (0x30). Slot numbers are local to
+firmware. A cloud template still defines allowed keys, types and access modes.
+
+After AUTH_OK the device can send state and receive commands. Credential-only
+bootstrap commits generation zero. Enabling settings, guardrails or BLE control
+adds a durable policy transfer. They share a verified A/B bank. Only guardrail
+dependencies and BLE controls need stream records in that bank. Protected
+commands still require a synchronized policy and the appropriate latch.
+
+1. Back up cloud data and check that each firmware key and type matches its
+   published template. Keep device IDs, secrets, template versions and history.
+   Set FLOVA_PARAMETER_CAPACITY for sketches with remote settings.
+2. Drain in-flight commands and local history before upgrading. Local queue
+   and saved value formats changed. Re-establish safe physical output state
+   during maintenance. Test policy installation and revocation on a canary.
+3. Stage firmware while the previous service is available or use a local
+   flasher. Switch Engine and firmware together. A v1 device cannot fetch
+   an OTA through the v2 service. Roll back both components together.
+4. Check a fresh claim, reconnect with stored credentials, telemetry, command
+   acknowledgment, history continuity and enabled offline features. Check
+   free heap and reconnect under load on each board.
+
+The local setup portal and BLE provisioning handoff keep their own version.
+They do not exchange Link frames.
 
 ## Updating the protocol
 
@@ -40,8 +70,7 @@ review of the CDDL, vectors, generated codecs, and native tests.
 
 ### Application events
 
-`LOG_EVENT` (0x1a) sends `[boot ID, sequence, code, message]` after authenticated
-binding. It shares the boot/sequence identity with `LIFECYCLE_REPORT`, but
+`LOG_EVENT` (0x1a) sends `[boot ID, sequence, code, message]` after authentication. It shares the boot/sequence identity with `LIFECYCLE_REPORT`, but
 uses a separate one-entry RAM slot. `INGESTION_ACK` confirms storage (or a
 duplicate), `MESSAGE_REJECTED` frees the slot, and `FLOW_CONTROL` leaves it
 pending for retry after five seconds. There is no capability probe for this
@@ -75,8 +104,8 @@ record kinds 2 and 4, remain reserved and are rejected by new firmware.
 
 The only scheduling-specific exchange reports firmware permission: PING with
 reserved ID UINT64_MAX-1 negotiates SCHEDULING_READY (0x2e). The SDK reports
-SCHEDULING_DECLARATIONS (0x2f) as `[generation, offset, total, stream rules]`,
-with up to 16 `[runtime ID, mode]` pairs per chunk and 64 streams total. Modes
+SCHEDULING_DECLARATIONS (0x2f) as `[offset, total, stream rules]`,
+with up to 8 `[key, mode]` pairs per chunk and 64 streams total. Modes
 are disabled (0) and cloud-only (1). These declarations do not contain schedule
 times/actions or storage policy. Legacy capability-map slots 4 and 5 remain
 zero/reserved to preserve the existing bootstrap/configuration envelope.
@@ -92,7 +121,7 @@ Reboot/power loss discards unuploaded RAM entries; sequence gaps and dropped
 counts must not be presented as complete lossless history.
 
 Support is negotiated without changing existing AUTH_OK frames: new clients
-send PING with reserved message ID `UINT64_MAX` after binding. New Engines
+send PING with reserved message ID `UINT64_MAX` after authentication. New Engines
 reply with PONG and `LIFECYCLE_READY` (0x2d, empty array). Older Engines reply
 only PONG, so new clients do not send unsupported reports. Older clients do
 not probe and never receive the new frame.

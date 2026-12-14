@@ -27,8 +27,7 @@
 
 static bool decode_repeated_ota_desired_ota_target(zcbor_state_t *state, struct ota_desired_ota_target *result);
 static bool decode_repeated_ota_desired_ota_release_id(zcbor_state_t *state, struct ota_desired_ota_release_id *result);
-static bool decode_repeated_datastream_binding_keys_tstr1_48(zcbor_state_t *state, struct zcbor_string *result);
-static bool decode_datastream_binding_keys(zcbor_state_t *state, struct datastream_binding_keys *result);
+static bool decode_scheduling_stream(zcbor_state_t *state, struct scheduling_stream *result);
 static bool decode_repeated_guardrail_report_guardrail_incident_l(zcbor_state_t *state, struct guardrail_report_guardrail_incident_l *result);
 static bool decode_typed_value_fields(zcbor_state_t *state, struct typed_value_fields_r *result);
 static bool decode_correlation_id(zcbor_state_t *state, struct correlation_id_r *result);
@@ -36,9 +35,6 @@ static bool decode_repeated_command_guardrail_latch(zcbor_state_t *state, uint64
 static bool decode_repeated_capabilities_pin_references(zcbor_state_t *state, struct capabilities_pin_references *result);
 static bool decode_repeated_capabilities_offline_guardrail_slots(zcbor_state_t *state, struct capabilities_offline_guardrail_slots *result);
 static bool decode_capabilities(zcbor_state_t *state, struct capabilities *result);
-static bool decode_repeated_datastream_bound_ids_compact_id_m(zcbor_state_t *state, uint64_t *result);
-static bool decode_datastream_bound_ids(zcbor_state_t *state, struct datastream_bound_ids *result);
-static bool decode_scheduling_stream(zcbor_state_t *state, struct scheduling_stream *result);
 static bool decode_repeated_ota_profile_ota_boot_state(zcbor_state_t *state, struct ota_profile_ota_boot_state *result);
 static bool decode_repeated_ota_profile_ota_rollback_reason(zcbor_state_t *state, struct ota_profile_ota_rollback_reason *result);
 static bool decode_ota_profile(zcbor_state_t *state, struct ota_profile *result);
@@ -97,6 +93,7 @@ static bool decode_time_response(zcbor_state_t *state, struct time_response *res
 static bool decode_ota_desired(zcbor_state_t *state, struct ota_desired *result);
 static bool decode_config_desired(zcbor_state_t *state, struct config_desired *result);
 static bool decode_ingestion_ack(zcbor_state_t *state, void *result);
+static bool decode_factory_reset(zcbor_state_t *state, struct factory_reset *result);
 static bool decode_command(zcbor_state_t *state, struct command *result);
 static bool decode_guardrail_report(zcbor_state_t *state, struct guardrail_report *result);
 static bool decode_log_event(zcbor_state_t *state, struct log_event *result);
@@ -107,12 +104,10 @@ static bool decode_time_request(zcbor_state_t *state, struct time_request *resul
 static bool decode_ota_reported(zcbor_state_t *state, struct ota_reported *result);
 static bool decode_config_reported(zcbor_state_t *state, struct config_reported *result);
 static bool decode_command_result(zcbor_state_t *state, struct command_result_r *result);
-static bool decode_state(zcbor_state_t *state, struct state *result);
+static bool decode_state(zcbor_state_t *state, struct state_readings *result);
 static bool decode_heartbeat(zcbor_state_t *state, struct heartbeat *result);
 static bool decode_scheduling_declarations(zcbor_state_t *state, struct scheduling_declarations *result);
 static bool decode_scheduling_ready(zcbor_state_t *state, void *result);
-static bool decode_datastream_bound(zcbor_state_t *state, struct datastream_bound *result);
-static bool decode_datastream_bind(zcbor_state_t *state, struct datastream_bind *result);
 static bool decode_bootstrap_error(zcbor_state_t *state, struct zcbor_string *result);
 static bool decode_bootstrap_committed(zcbor_state_t *state, struct bootstrap_committed *result);
 static bool decode_bootstrap_auth(zcbor_state_t *state, struct bootstrap_auth *result);
@@ -150,32 +145,16 @@ static bool decode_repeated_ota_desired_ota_release_id(
 	return res;
 }
 
-static bool decode_repeated_datastream_binding_keys_tstr1_48(
-		zcbor_state_t *state, struct zcbor_string *result)
+static bool decode_scheduling_stream(
+		zcbor_state_t *state, struct scheduling_stream *result)
 {
 	zcbor_log("%s\r\n", __func__);
 
-	bool res = (((zcbor_tstr_decode(state, (&(*result))))
-	&& ((((*result).len >= 1)
-	&& ((*result).len <= 48)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))));
-
-	log_result(state, res, __func__);
-	return res;
-}
-
-static bool decode_datastream_binding_keys(
-		zcbor_state_t *state, struct datastream_binding_keys *result)
-{
-	zcbor_log("%s\r\n", __func__);
-
-	bool res = (((zcbor_list_start_decode(state) && ((zcbor_multi_decode(1, 64, &(*result).datastream_binding_keys_tstr1_48_count, (zcbor_decoder_t *)decode_repeated_datastream_binding_keys_tstr1_48, state, (*&(*result).datastream_binding_keys_tstr1_48), sizeof(struct zcbor_string))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_list_end_decode(state))));
-
-	if (false) {
-		/* For testing that the types of the arguments are correct.
-		 * A compiler error here means a bug in zcbor.
-		 */
-		decode_repeated_datastream_binding_keys_tstr1_48(state, (*&(*result).datastream_binding_keys_tstr1_48));
-	}
+	bool res = (((zcbor_list_start_decode(state) && ((((zcbor_tstr_decode(state, (&(*result).scheduling_stream_scheduling_key)))
+	&& ((((((*result).scheduling_stream_scheduling_key.len >= 1)
+	&& ((*result).scheduling_stream_scheduling_key.len <= 48)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
+	&& ((zcbor_uint64_decode(state, (&(*result).scheduling_stream_scheduling_mode)))
+	&& ((((*result).scheduling_stream_scheduling_mode <= 1)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_list_end_decode(state))));
 
 	log_result(state, res, __func__);
 	return res;
@@ -311,50 +290,6 @@ static bool decode_capabilities(
 	return res;
 }
 
-static bool decode_repeated_datastream_bound_ids_compact_id_m(
-		zcbor_state_t *state, uint64_t *result)
-{
-	zcbor_log("%s\r\n", __func__);
-
-	bool res = (((zcbor_uint64_decode(state, (&(*result))))
-	&& ((((((((*result) <= UINT16_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))));
-
-	log_result(state, res, __func__);
-	return res;
-}
-
-static bool decode_datastream_bound_ids(
-		zcbor_state_t *state, struct datastream_bound_ids *result)
-{
-	zcbor_log("%s\r\n", __func__);
-
-	bool res = (((zcbor_list_start_decode(state) && ((zcbor_multi_decode(1, 64, &(*result).datastream_bound_ids_compact_id_m_count, (zcbor_decoder_t *)decode_repeated_datastream_bound_ids_compact_id_m, state, (*&(*result).datastream_bound_ids_compact_id_m), sizeof(uint64_t))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_list_end_decode(state))));
-
-	if (false) {
-		/* For testing that the types of the arguments are correct.
-		 * A compiler error here means a bug in zcbor.
-		 */
-		decode_repeated_datastream_bound_ids_compact_id_m(state, (*&(*result).datastream_bound_ids_compact_id_m));
-	}
-
-	log_result(state, res, __func__);
-	return res;
-}
-
-static bool decode_scheduling_stream(
-		zcbor_state_t *state, struct scheduling_stream *result)
-{
-	zcbor_log("%s\r\n", __func__);
-
-	bool res = (((zcbor_list_start_decode(state) && ((((zcbor_uint64_decode(state, (&(*result).scheduling_stream_scheduling_id)))
-	&& ((((((((*result).scheduling_stream_scheduling_id <= UINT16_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
-	&& ((zcbor_uint64_decode(state, (&(*result).scheduling_stream_scheduling_mode)))
-	&& ((((*result).scheduling_stream_scheduling_mode <= 1)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_list_end_decode(state))));
-
-	log_result(state, res, __func__);
-	return res;
-}
-
 static bool decode_repeated_ota_profile_ota_boot_state(
 		zcbor_state_t *state, struct ota_profile_ota_boot_state *result)
 {
@@ -419,12 +354,11 @@ static bool decode_command_result_ok(
 {
 	zcbor_log("%s\r\n", __func__);
 
-	bool res = (((zcbor_list_start_decode(state) && ((((zcbor_uint64_decode(state, (&(*result).command_result_ok_result_ok_generation)))
-	&& ((((((((*result).command_result_ok_result_ok_generation <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
-	&& ((zcbor_bstr_decode(state, (&(*result).command_result_ok_result_ok_command_id)))
+	bool res = (((zcbor_list_start_decode(state) && ((((zcbor_bstr_decode(state, (&(*result).command_result_ok_result_ok_command_id)))
 	&& ((((((*result).command_result_ok_result_ok_command_id.len == 16)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
-	&& ((zcbor_uint64_decode(state, (&(*result).command_result_ok_result_ok_compact_id)))
-	&& ((((((((*result).command_result_ok_result_ok_compact_id <= UINT16_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
+	&& ((zcbor_tstr_decode(state, (&(*result).command_result_ok_result_ok_key)))
+	&& ((((((*result).command_result_ok_result_ok_key.len >= 1)
+	&& ((*result).command_result_ok_result_ok_key.len <= 48)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
 	&& ((zcbor_uint64_decode(state, (&(*result).command_result_ok_result_ok_status)))
 	&& ((((*result).command_result_ok_result_ok_status <= 2)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
 	&& ((decode_typed_value_fields(state, (&(*result).command_result_ok_typed_value_fields_m))))
@@ -441,12 +375,11 @@ static bool decode_command_result_error(
 {
 	zcbor_log("%s\r\n", __func__);
 
-	bool res = (((zcbor_list_start_decode(state) && ((((zcbor_uint64_decode(state, (&(*result).command_result_error_result_error_generation)))
-	&& ((((((((*result).command_result_error_result_error_generation <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
-	&& ((zcbor_bstr_decode(state, (&(*result).command_result_error_result_error_command_id)))
+	bool res = (((zcbor_list_start_decode(state) && ((((zcbor_bstr_decode(state, (&(*result).command_result_error_result_error_command_id)))
 	&& ((((((*result).command_result_error_result_error_command_id.len == 16)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
-	&& ((zcbor_uint64_decode(state, (&(*result).command_result_error_result_error_compact_id)))
-	&& ((((((((*result).command_result_error_result_error_compact_id <= UINT16_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
+	&& ((zcbor_tstr_decode(state, (&(*result).command_result_error_result_error_key)))
+	&& ((((((*result).command_result_error_result_error_key.len >= 1)
+	&& ((*result).command_result_error_result_error_key.len <= 48)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
 	&& ((zcbor_uint64_decode(state, (&(*result).command_result_error_result_error_status)))
 	&& ((((*result).command_result_error_result_error_status >= 3)
 	&& ((*result).command_result_error_result_error_status <= UINT8_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
@@ -497,8 +430,9 @@ static bool decode_state_reading(
 {
 	zcbor_log("%s\r\n", __func__);
 
-	bool res = (((zcbor_list_start_decode(state) && ((((zcbor_uint64_decode(state, (&(*result).state_reading_reading_compact_id)))
-	&& ((((((((*result).state_reading_reading_compact_id <= UINT16_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
+	bool res = (((zcbor_list_start_decode(state) && ((((zcbor_tstr_decode(state, (&(*result).state_reading_reading_key)))
+	&& ((((((*result).state_reading_reading_key.len >= 1)
+	&& ((*result).state_reading_reading_key.len <= 48)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
 	&& ((decode_typed_value_fields(state, (&(*result).state_reading_typed_value_fields_m))))
 	&& ((zcbor_uint64_decode(state, (&(*result).state_reading_reading_revision)))
 	&& ((((((*result).state_reading_reading_revision <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_list_end_decode(state))));
@@ -1333,17 +1267,30 @@ static bool decode_ingestion_ack(
 	return res;
 }
 
+static bool decode_factory_reset(
+		zcbor_state_t *state, struct factory_reset *result)
+{
+	zcbor_log("%s\r\n", __func__);
+
+	bool res = (((zcbor_list_start_decode(state) && ((((zcbor_bstr_decode(state, (&(*result).factory_reset_reset_id)))
+	&& ((((((*result).factory_reset_reset_id.len == 16)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
+	&& ((zcbor_uint64_decode(state, (&(*result).factory_reset_reset_expires))))
+	&& ((decode_correlation_id(state, (&(*result).factory_reset_reset_correlation))))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_list_end_decode(state))));
+
+	log_result(state, res, __func__);
+	return res;
+}
+
 static bool decode_command(
 		zcbor_state_t *state, struct command *result)
 {
 	zcbor_log("%s\r\n", __func__);
 
-	bool res = (((zcbor_list_start_decode(state) && ((((zcbor_uint64_decode(state, (&(*result).command_generation)))
-	&& ((((((((*result).command_generation <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
-	&& ((zcbor_bstr_decode(state, (&(*result).command_id)))
+	bool res = (((zcbor_list_start_decode(state) && ((((zcbor_bstr_decode(state, (&(*result).command_id)))
 	&& ((((((*result).command_id.len == 16)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
-	&& ((zcbor_uint64_decode(state, (&(*result).command_compact_id)))
-	&& ((((((((*result).command_compact_id <= UINT16_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
+	&& ((zcbor_tstr_decode(state, (&(*result).command_key)))
+	&& ((((((*result).command_key.len >= 1)
+	&& ((*result).command_key.len <= 48)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
 	&& ((decode_typed_value_fields(state, (&(*result).command_typed_value_fields_m))))
 	&& ((zcbor_uint64_decode(state, (&(*result).command_desired_version)))
 	&& ((((((*result).command_desired_version <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
@@ -1369,8 +1316,9 @@ static bool decode_guardrail_report(
 
 	bool res = (((zcbor_list_start_decode(state) && ((((zcbor_uint64_decode(state, (&(*result).guardrail_report_guardrail_generation)))
 	&& ((((((((*result).guardrail_report_guardrail_generation <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
-	&& ((zcbor_uint64_decode(state, (&(*result).guardrail_report_guardrail_stream)))
-	&& ((((((((*result).guardrail_report_guardrail_stream <= UINT16_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
+	&& ((zcbor_tstr_decode(state, (&(*result).guardrail_report_guardrail_stream)))
+	&& ((((((*result).guardrail_report_guardrail_stream.len >= 1)
+	&& ((*result).guardrail_report_guardrail_stream.len <= 48)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
 	&& ((zcbor_uint64_decode(state, (&(*result).guardrail_report_guardrail_status)))
 	&& ((((*result).guardrail_report_guardrail_status >= 1)
 	&& ((*result).guardrail_report_guardrail_status <= 7)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
@@ -1520,13 +1468,11 @@ static bool decode_command_result(
 }
 
 static bool decode_state(
-		zcbor_state_t *state, struct state *result)
+		zcbor_state_t *state, struct state_readings *result)
 {
 	zcbor_log("%s\r\n", __func__);
 
-	bool res = (((zcbor_list_start_decode(state) && ((((zcbor_uint64_decode(state, (&(*result).state_generation)))
-	&& ((((((((*result).state_generation <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
-	&& ((decode_state_readings(state, (&(*result).state_values))))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_list_end_decode(state))));
+	bool res = (((zcbor_list_start_decode(state) && ((((decode_state_readings(state, (&(*result)))))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_list_end_decode(state))));
 
 	log_result(state, res, __func__);
 	return res;
@@ -1569,13 +1515,11 @@ static bool decode_scheduling_declarations(
 {
 	zcbor_log("%s\r\n", __func__);
 
-	bool res = (((zcbor_list_start_decode(state) && ((((zcbor_uint64_decode(state, (&(*result).scheduling_declarations_scheduling_generation)))
-	&& ((((((((*result).scheduling_declarations_scheduling_generation <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
-	&& ((zcbor_uint64_decode(state, (&(*result).scheduling_declarations_scheduling_offset)))
+	bool res = (((zcbor_list_start_decode(state) && ((((zcbor_uint64_decode(state, (&(*result).scheduling_declarations_scheduling_offset)))
 	&& ((((*result).scheduling_declarations_scheduling_offset <= 64)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
 	&& ((zcbor_uint64_decode(state, (&(*result).scheduling_declarations_scheduling_total)))
 	&& ((((*result).scheduling_declarations_scheduling_total <= 64)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
-	&& ((zcbor_list_start_decode(state) && ((zcbor_multi_decode(0, 16, &(*result).scheduling_declarations_scheduling_streams_scheduling_stream_m_count, (zcbor_decoder_t *)decode_scheduling_stream, state, (*&(*result).scheduling_declarations_scheduling_streams_scheduling_stream_m), sizeof(struct scheduling_stream))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_list_end_decode(state)))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_list_end_decode(state))));
+	&& ((zcbor_list_start_decode(state) && ((zcbor_multi_decode(0, 8, &(*result).scheduling_declarations_scheduling_streams_scheduling_stream_m_count, (zcbor_decoder_t *)decode_scheduling_stream, state, (*&(*result).scheduling_declarations_scheduling_streams_scheduling_stream_m), sizeof(struct scheduling_stream))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_list_end_decode(state)))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_list_end_decode(state))));
 
 	if (false) {
 		/* For testing that the types of the arguments are correct.
@@ -1594,32 +1538,6 @@ static bool decode_scheduling_ready(
 	zcbor_log("%s\r\n", __func__);
 
 	bool res = (((zcbor_list_start_decode(state) && zcbor_list_end_decode(state))));
-
-	log_result(state, res, __func__);
-	return res;
-}
-
-static bool decode_datastream_bound(
-		zcbor_state_t *state, struct datastream_bound *result)
-{
-	zcbor_log("%s\r\n", __func__);
-
-	bool res = (((zcbor_list_start_decode(state) && ((((zcbor_uint64_decode(state, (&(*result).datastream_bound_bound_generation)))
-	&& ((((((((*result).datastream_bound_bound_generation <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
-	&& ((decode_datastream_bound_ids(state, (&(*result).datastream_bound_bound_ids))))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_list_end_decode(state))));
-
-	log_result(state, res, __func__);
-	return res;
-}
-
-static bool decode_datastream_bind(
-		zcbor_state_t *state, struct datastream_bind *result)
-{
-	zcbor_log("%s\r\n", __func__);
-
-	bool res = (((zcbor_list_start_decode(state) && ((((zcbor_uint64_decode(state, (&(*result).datastream_bind_binding_generation)))
-	&& ((((((((*result).datastream_bind_binding_generation <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false)))
-	&& ((decode_datastream_binding_keys(state, (&(*result).datastream_bind_binding_keys))))) || (zcbor_list_map_end_force_decode(state), false)) && zcbor_list_end_decode(state))));
 
 	log_result(state, res, __func__);
 	return res;
@@ -1843,30 +1761,6 @@ int cbor_decode_bootstrap_error(
 }
 
 
-int cbor_decode_datastream_bind(
-		const uint8_t *payload, size_t payload_len,
-		struct datastream_bind *result,
-		size_t *payload_len_out)
-{
-	zcbor_state_t states[4];
-
-	return zcbor_entry_function(payload, payload_len, (void *)result, payload_len_out, states,
-		(zcbor_decoder_t *)decode_datastream_bind, sizeof(states) / sizeof(zcbor_state_t), 1);
-}
-
-
-int cbor_decode_datastream_bound(
-		const uint8_t *payload, size_t payload_len,
-		struct datastream_bound *result,
-		size_t *payload_len_out)
-{
-	zcbor_state_t states[4];
-
-	return zcbor_entry_function(payload, payload_len, (void *)result, payload_len_out, states,
-		(zcbor_decoder_t *)decode_datastream_bound, sizeof(states) / sizeof(zcbor_state_t), 1);
-}
-
-
 int cbor_decode_scheduling_ready(
 		const uint8_t *payload, size_t payload_len,
 		void *result,
@@ -1905,7 +1799,7 @@ int cbor_decode_heartbeat(
 
 int cbor_decode_state(
 		const uint8_t *payload, size_t payload_len,
-		struct state *result,
+		struct state_readings *result,
 		size_t *payload_len_out)
 {
 	zcbor_state_t states[6];
@@ -2032,6 +1926,18 @@ int cbor_decode_command(
 
 	return zcbor_entry_function(payload, payload_len, (void *)result, payload_len_out, states,
 		(zcbor_decoder_t *)decode_command, sizeof(states) / sizeof(zcbor_state_t), 1);
+}
+
+
+int cbor_decode_factory_reset(
+		const uint8_t *payload, size_t payload_len,
+		struct factory_reset *result,
+		size_t *payload_len_out)
+{
+	zcbor_state_t states[4];
+
+	return zcbor_entry_function(payload, payload_len, (void *)result, payload_len_out, states,
+		(zcbor_decoder_t *)decode_factory_reset, sizeof(states) / sizeof(zcbor_state_t), 1);
 }
 
 

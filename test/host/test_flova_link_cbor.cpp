@@ -51,10 +51,8 @@ void verifyVector(const FlovaLinkVector& vector) {
     case 0x06: VERIFY_SCHEMA(bootstrap_auth, cbor_decode_bootstrap_auth, cbor_encode_bootstrap_auth); break;
     case 0x07: VERIFY_SCHEMA(bootstrap_committed, cbor_decode_bootstrap_committed, cbor_encode_bootstrap_committed); break;
     case 0x08: VERIFY_SCHEMA(zcbor_string, cbor_decode_bootstrap_error, cbor_encode_bootstrap_error); break;
-    case 0x09: VERIFY_SCHEMA(datastream_bind, cbor_decode_datastream_bind, cbor_encode_datastream_bind); break;
-    case 0x0a: VERIFY_SCHEMA(datastream_bound, cbor_decode_datastream_bound, cbor_encode_datastream_bound); break;
     case 0x10: VERIFY_SCHEMA(heartbeat, cbor_decode_heartbeat, cbor_encode_heartbeat); break;
-    case 0x11: VERIFY_SCHEMA(state, cbor_decode_state, cbor_encode_state); break;
+    case 0x11: VERIFY_SCHEMA(state_readings, cbor_decode_state, cbor_encode_state); break;
     case 0x12: VERIFY_SCHEMA(command_result_r, cbor_decode_command_result, cbor_encode_command_result); break;
     case 0x13: VERIFY_SCHEMA(config_reported, cbor_decode_config_reported, cbor_encode_config_reported); break;
     case 0x14: VERIFY_SCHEMA(ota_reported, cbor_decode_ota_reported, cbor_encode_ota_reported); break;
@@ -63,6 +61,7 @@ void verifyVector(const FlovaLinkVector& vector) {
     case 0x19: VERIFY_SCHEMA(lifecycle_report, cbor_decode_lifecycle_report, cbor_encode_lifecycle_report); break;
     case 0x1a: VERIFY_SCHEMA(log_event, cbor_decode_log_event, cbor_encode_log_event); break;
     case 0x1b: VERIFY_SCHEMA(guardrail_report, cbor_decode_guardrail_report, cbor_encode_guardrail_report); break;
+    case 0x30: VERIFY_SCHEMA(factory_reset, cbor_decode_factory_reset, cbor_encode_factory_reset); break;
     case 0x20: VERIFY_SCHEMA(command, cbor_decode_command, cbor_encode_command); break;
     case 0x21: verifyEmpty(frame.payload, frame.payloadLength, cbor_decode_ingestion_ack, cbor_encode_ingestion_ack); break;
     case 0x22: VERIFY_SCHEMA(config_desired, cbor_decode_config_desired, cbor_encode_config_desired); break;
@@ -83,27 +82,30 @@ void verifyVector(const FlovaLinkVector& vector) {
 
 void testFrameBounds() {
   uint8_t maximum[flova::link::kMaximumFrameBytes] = {};
-  assert(flova::link::encodeFrameHeader(maximum, sizeof(maximum), 0x10, 0,
+  assert(flova::link::encodeFrameHeader(maximum, sizeof(maximum), 0x10,
                                         0x0102030405060708ULL,
                                         flova::link::kMaximumPayloadBytes));
   flova::link::FrameView frame = {};
   assert(flova::link::decodeWebSocketBinaryMessage(maximum, sizeof(maximum), frame) ==
          FrameResult::Complete);
-  assert(frame.flags == 0 && frame.payloadLength == flova::link::kMaximumPayloadBytes);
+  assert(maximum[1] == 2 && frame.payloadLength == flova::link::kMaximumPayloadBytes);
 
   uint8_t oversized[flova::link::kMaximumFrameBytes + 1] = {};
   assert(flova::link::decodeWebSocketBinaryMessage(oversized, sizeof(oversized), frame) ==
          FrameResult::Invalid);
-  assert(!flova::link::encodeFrameHeader(maximum, sizeof(maximum), 0x10, 0, 1,
+  assert(!flova::link::encodeFrameHeader(maximum, sizeof(maximum), 0x10, 1,
                                          flova::link::kMaximumPayloadBytes + 1));
-  assert(!flova::link::encodeFrameHeader(maximum, sizeof(maximum), 0x10, 1, 1, 1));
-  assert(!flova::link::encodeFrameHeader(maximum, sizeof(maximum), 0x0f, 0, 1, 1));
+  maximum[1] = 0;
+  assert(flova::link::decodeWebSocketBinaryMessage(maximum, sizeof(maximum), frame) ==
+         FrameResult::Invalid);
+  maximum[1] = 2;
+  assert(!flova::link::encodeFrameHeader(maximum, sizeof(maximum), 0x0f, 1, 1));
   assert(flova::link::decodeWebSocketBinaryMessage(maximum, sizeof(maximum) - 1, frame) ==
          FrameResult::Invalid);
 
   uint8_t twoFrames[26] = {};
-  assert(flova::link::encodeFrameHeader(twoFrames, sizeof(twoFrames), 0x04, 0, 1, 1));
-  assert(flova::link::encodeFrameHeader(twoFrames + 13, sizeof(twoFrames) - 13, 0x04, 0,
+  assert(flova::link::encodeFrameHeader(twoFrames, sizeof(twoFrames), 0x04, 1, 1));
+  assert(flova::link::encodeFrameHeader(twoFrames + 13, sizeof(twoFrames) - 13, 0x04,
                                         2, 1));
   assert(flova::link::decodeWebSocketBinaryMessage(twoFrames, sizeof(twoFrames), frame) ==
          FrameResult::Invalid);

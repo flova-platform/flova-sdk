@@ -70,18 +70,6 @@ int cbor_decode_bootstrap_error(
 		size_t *payload_len_out);
 
 
-int cbor_decode_datastream_bind(
-		const uint8_t *payload, size_t payload_len,
-		struct datastream_bind *result,
-		size_t *payload_len_out);
-
-
-int cbor_decode_datastream_bound(
-		const uint8_t *payload, size_t payload_len,
-		struct datastream_bound *result,
-		size_t *payload_len_out);
-
-
 int cbor_decode_scheduling_ready(
 		const uint8_t *payload, size_t payload_len,
 		void *result,
@@ -102,7 +90,7 @@ int cbor_decode_heartbeat(
 
 int cbor_decode_state(
 		const uint8_t *payload, size_t payload_len,
-		struct state *result,
+		struct state_readings *result,
 		size_t *payload_len_out);
 
 
@@ -163,6 +151,12 @@ int cbor_decode_guardrail_report(
 int cbor_decode_command(
 		const uint8_t *payload, size_t payload_len,
 		struct command *result,
+		size_t *payload_len_out);
+
+
+int cbor_decode_factory_reset(
+		const uint8_t *payload, size_t payload_len,
+		struct factory_reset *result,
 		size_t *payload_len_out);
 
 

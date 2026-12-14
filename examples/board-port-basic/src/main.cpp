@@ -14,13 +14,6 @@ class BoardLink : public flova::Link {
   void poll() override {}
   void setReceiver(flova::MessageReceiver receiver, void* context) override { receiver_ = receiver; context_ = context; }
   uint32_t messageNonce() const override { return bootNonce_; }
-  bool bindDatastreams(const char* const* keys, size_t count, DatastreamId* ids) override {
-    // A real server-backed Link resolves every declared key to a stable
-    // numeric ID. This compile example supports one stream and assigns ID 1.
-    if (!keys || !ids || count > 1 || (count && !keys[0])) return false;
-    if (count) ids[0] = 1;
-    return true;
-  }
  private:
   bool online_ = true;
   flova::MessageReceiver receiver_ = 0;

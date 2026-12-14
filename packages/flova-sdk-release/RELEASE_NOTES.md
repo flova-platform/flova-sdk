@@ -1,3 +1,15 @@
+FlovaSDK 0.8.0 introduces Flova Link v2. Upgrade Engine and device firmware
+together. Drain queued commands and local history before upgrading because
+the wire and local record formats have changed.
+
+- Devices send datastream keys directly in CBOR over MQTT/TLS. Ordinary
+  telemetry and commands can start immediately after authentication.
+- Replace calls to `bound()` with `valid()` for local handles and
+  `device.ready()` for connection readiness.
+- Remote settings, offline guardrails and BLE controls use a separate policy
+  transfer. For ESP settings, define `FLOVA_PARAMETER_CAPACITY` across the
+  build with one slot per setting. The default is zero.
+
 FlovaSDK 0.7.1 improves connection recovery and reduces memory use.
 
 - Managed ESP8266 devices retry Wi-Fi association and restart the station

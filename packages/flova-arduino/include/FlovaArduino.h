@@ -171,7 +171,6 @@ class FlovaClient {
       lifecycle_ = FlovaLifecycle::Failed;
       return false;
     }
-    if (!ensureConfigurationMemory()) return false;
     prepareProvisioningIdentity();
     if (!validFirmwareTarget(provisioningConfig_.firmwareTarget)) {
       setLastError("invalid_firmware_target");
@@ -185,11 +184,17 @@ class FlovaClient {
       return false;
     }
 
-    memset(validationWorkspace(), 0, kValidationBytes);
-    const bool hasConfiguration =
-        storage_.read("config", &configurationMemory_->image,
-                      sizeof(configurationMemory_->image)) &&
-        flova::verifyConfigurationImage(configurationMemory_->image);
+    // The existing checksummed credential image is independent of the
+    // optional policy banks. Read it without constructing an installer.
+    FlovaPhaseStorage<flova::ConfigurationImage> identity;
+    if (!identity.create()) {
+      writeError("identity_memory_unavailable");
+      lifecycle_ = FlovaLifecycle::Failed;
+      return false;
+    }
+    const bool hasIdentity =
+        storage_.read("config", &*identity, sizeof(*identity)) &&
+        flova::verifyConfigurationImage(*identity);
     const bool hasPending = ManagedClaim::read(storage_, pending_);
     memset(&otaPendingRecord_, 0, sizeof(otaPendingRecord_));
     otaPendingRecordValid_ =
@@ -206,13 +211,18 @@ class FlovaClient {
       copy(otaRollbackReason_, "ota_activation_failed");
     }
 
-    if (hasConfiguration) FLOVA_LOG_INFO(logger_, "[flova] stored configuration accepted");
-    else FLOVA_LOG_INFO(logger_, "[flova] stored configuration absent_or_invalid");
+    if (hasIdentity) FLOVA_LOG_INFO(logger_, "[flova] stored identity accepted");
+    else FLOVA_LOG_INFO(logger_, "[flova] stored identity absent_or_invalid");
 
-    if (hasPending && !hasConfiguration) return startManagedClaim(ClaimStart::BootResume);
+    if (hasPending && !hasIdentity) return startManagedClaim(ClaimStart::BootResume);
 
-    if (hasConfiguration) {
-      configurationMemory_->runtime = configurationMemory_->image.configuration;
+    if (hasIdentity) {
+      if (!configureIdentity(identity->configuration)) return false;
+      const bool requiresPolicy = identity->configuration.generation != 0;
+      identity.reset();
+      uint32_t active = 0;
+      configurationStorage_.activeGeneration(active);
+      if (!requiresPolicy && !active) return beginSavedRuntime();
       startConfigurationRestore(ConfigurationWorkMode::BootRestore);
       return true;
     }
@@ -359,8 +369,8 @@ class FlovaClient {
       drainConfiguration(true);
       FlovaLinkBootstrapCommitted committed = {};
       if (link_.takeBootstrapCommitted(committed)) {
-        if (!configurationCommittedGeneration_ ||
-            committed.generation != configurationCommittedGeneration_) {
+        if (committed.generation && (!configurationCommittedGeneration_ ||
+            committed.generation != configurationCommittedGeneration_)) {
           failBootstrap("configuration_not_committed");
           return;
         }
@@ -414,7 +424,7 @@ class FlovaClient {
       hardware_.setConnected(link_.connected());
       if (!link_.applicationPaused()) hardware_.run();
       if (lifecycle_ != FlovaLifecycle::Runtime) return;
-      device_.runLoop(!configurationActivation_.pending());
+      device_.runLoop(true);
       hardware_.serviceActuators(link_.connected() && !link_.applicationPaused());
       if (factoryResetRequestedAt_ &&
           (!device_.commandResultPending(factoryResetCommandId_) ||
@@ -849,15 +859,17 @@ class FlovaClient {
     return beginSetup();
   }
 
-  bool beginSavedRuntime() {
-    if (!link_.configure(configurationMemory_->runtime.linkUrl,
-                         configurationMemory_->runtime.deviceId,
-                         configurationMemory_->runtime.linkSecret)) {
+  bool configureIdentity(const flova::DeviceConfiguration& identity) {
+    if (!link_.configure(identity.linkUrl, identity.deviceId, identity.linkSecret)) {
       writeError("runtime_link_configuration_failed");
       FLOVA_LOG_ERROR(logger_, "[flova] lifecycle failed reason=runtime_link_configuration_failed");
       lifecycle_ = FlovaLifecycle::Failed;
       return false;
     }
+    return true;
+  }
+
+  bool beginSavedRuntime() {
     if (!network_.begin()) {
       writeError("runtime_network_start_failed");
       FLOVA_LOG_ERROR(logger_, "[flova] lifecycle failed reason=runtime_network_start_failed");
@@ -1191,7 +1203,6 @@ class FlovaClient {
         activeConfigurationRecordCount_ == manifest.recordCount &&
         activeConfigurationSchemaVersion_ == manifest.schemaVersion;
     if (configurationWork_.liveSettings) {
-      configurationMemory_.initializeUnionMember(&configurationMemory_->settings);
       configurationMemory_->settings.count = 0;
     }
     configurationMemory_->digest.reset();
@@ -1355,6 +1366,7 @@ class FlovaClient {
   }
 
   bool stageLiveSetting() {
+#if FLOVA_PARAMETER_CAPACITY
     auto& settings = configurationMemory_->settings;
     const auto& parameter = configurationMemory_->unit.data.parameter;
     const bool hasValue = parameter.hasDefault || parameter.hasValue;
@@ -1375,6 +1387,9 @@ class FlovaClient {
     const auto& previous = configurationMemory_->unit.data.parameter;
     return strcmp(previous.key, target->key) == 0 &&
            (hasValue || (!previous.hasDefault && !previous.hasValue));
+#else
+    return false;
+#endif
   }
 
   void stepConfigurationKeyScan() {
@@ -1617,9 +1632,11 @@ class FlovaClient {
     configurationCommittedGeneration_ = generation;
     FLOVA_LOG_INFO(logger_, "[flova] configuration generation committed");
     if (configurationWork_.liveSettings) {
+#if FLOVA_PARAMETER_CAPACITY
       const auto& settings = configurationMemory_->settings;
       for (size_t i = 0; i < settings.count; ++i)
         device_.storeVerifiedParameterValue(settings.updates[i].target->value, settings.updates[i].value);
+#endif
       updateActiveConfiguration();
     }
     publishConfigurationReport(flova::config::Status::Accepted,
@@ -1698,13 +1715,6 @@ class FlovaClient {
   }
 
   void finishBootstrapConfiguration() {
-    if (!link_.configure(configurationMemory_->runtime.linkUrl,
-                         configurationMemory_->runtime.deviceId,
-                         configurationMemory_->runtime.linkSecret)) {
-      writeError("runtime_link_configuration_failed");
-      lifecycle_ = FlovaLifecycle::Failed;
-      return;
-    }
     beginDeviceRuntime();
   }
 
@@ -1928,7 +1938,7 @@ class FlovaClient {
     heartbeat.messageId = nextControlMessageId();
     heartbeat.configurationGeneration = activeConfigurationGeneration_;
     heartbeat.uptimeMs = now;
-    heartbeat.protocolVersion = 1;
+    heartbeat.protocolVersion = 2;
     heartbeat.datastreamSlots = FLOVA_DATASTREAM_CAPACITY;
     const uint32_t maxImageBytes = link_.otaMaxImageBytes();
     heartbeat.otaCapable = otaEnabled_ && maxImageBytes > 0;
@@ -2011,40 +2021,34 @@ class FlovaClient {
   }
 
   void completeBootstrap(const FlovaLinkBootstrapCommitted& committed) {
-    if (!ensureConfigurationMemory()) return;
-    memset(&configurationMemory_->runtime, 0, sizeof(configurationMemory_->runtime));
-    copyId(configurationMemory_->runtime.deviceId,
-           sizeof(configurationMemory_->runtime.deviceId), committed.deviceId);
-    flova::copyBounded(pending_.handoff.linkUrl,
-                       configurationMemory_->runtime.linkUrl, true);
-    flova::copyBounded(pending_.handoff.linkSecret,
-                       configurationMemory_->runtime.linkSecret, true);
-    configurationMemory_->runtime.generation = committed.generation;
-    if (!configurationMemory_->runtime.deviceId[0]) {
-      failBootstrap("bootstrap_device_id_missing");
-      return;
-    }
-    flova::makeConfigurationImage(configurationMemory_->runtime,
-                                  configurationMemory_->image);
-    if (!storage_.write("config", &configurationMemory_->image,
-                        sizeof(configurationMemory_->image))) {
-      failBootstrap("configuration_storage_failed");
-      return;
-    }
-    memset(&configurationMemory_->image, 0,
-           sizeof(configurationMemory_->image));
-    if (!storage_.read("config", &configurationMemory_->image,
-                       sizeof(configurationMemory_->image)) ||
-        !flova::verifyConfigurationImage(configurationMemory_->image)) {
-      failBootstrap("configuration_verification_failed");
-      return;
-    }
+    FlovaPhaseStorage<flova::ConfigurationImage> identity;
+    if (!identity.create()) return failBootstrap("identity_memory_unavailable");
+    auto& credentials = identity->configuration;
+    copyId(credentials.deviceId, sizeof(credentials.deviceId), committed.deviceId);
+    flova::copyBounded(pending_.handoff.linkUrl, credentials.linkUrl, true);
+    flova::copyBounded(pending_.handoff.linkSecret, credentials.linkSecret, true);
+    credentials.generation = committed.generation;
+    if (!credentials.deviceId[0]) return failBootstrap("bootstrap_device_id_missing");
+    flova::makeConfigurationImage(credentials, *identity);
+    const uint32_t expected = identity->checksum;
+    if (!storage_.write("config", &*identity, sizeof(*identity)))
+      return failBootstrap("configuration_storage_failed");
+    *identity = {};
+    if (!storage_.read("config", &*identity, sizeof(*identity)) ||
+        !flova::verifyConfigurationImage(*identity) || identity->checksum != expected)
+      return failBootstrap("configuration_verification_failed");
     if (!ManagedClaim::discard(storage_) || !storage_.remove("prov_error")) {
       failBootstrap("configuration_cleanup_failed");
       return;
     }
     link_.disconnect();
     memset(&pending_, 0, sizeof(pending_));
+    if (!configureIdentity(identity->configuration)) return;
+    identity.reset();
+    if (!committed.generation) {
+      finishBootstrapConfiguration();
+      return;
+    }
     if (configurationVerifiedGeneration_ == committed.generation) {
       startConfigurationRestore(ConfigurationWorkMode::BootstrapApply,
                                 committed.generation);
@@ -2159,11 +2163,13 @@ class FlovaClient {
 
   struct LiveSettings {
     // Stage one update per registered setting before atomic promotion.
+#if FLOVA_PARAMETER_CAPACITY
     static const size_t kCapacity = FLOVA_PARAMETER_CAPACITY;
     struct Update {
       flova::Device::ParameterState* target;
       flova::config::Value value;
     } updates[kCapacity];
+#endif
     size_t count;
   };
 
@@ -2172,14 +2178,8 @@ class FlovaClient {
         : installer(storage, kMaximumConfigurationRecords) {}
     flova::config::Installer installer;
     flova::config::Digest digest;
-    union {
-      flova::DeviceConfiguration runtime = {};
-      LiveSettings settings;
-    };
-    union {
-      flova::ConfigurationImage image = {};
-      uint8_t validation[kValidationBytes];
-    };
+    LiveSettings settings = {};
+    uint8_t validation[kValidationBytes] = {};
     union {
       FlovaLinkConfigurationRecord record = {};
       flova::config::Unit unit;

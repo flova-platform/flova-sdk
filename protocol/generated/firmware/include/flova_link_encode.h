@@ -70,18 +70,6 @@ int cbor_encode_bootstrap_error(
 		size_t *payload_len_out);
 
 
-int cbor_encode_datastream_bind(
-		uint8_t *payload, size_t payload_len,
-		const struct datastream_bind *input,
-		size_t *payload_len_out);
-
-
-int cbor_encode_datastream_bound(
-		uint8_t *payload, size_t payload_len,
-		const struct datastream_bound *input,
-		size_t *payload_len_out);
-
-
 int cbor_encode_scheduling_ready(
 		uint8_t *payload, size_t payload_len,
 		const void *input,
@@ -102,7 +90,7 @@ int cbor_encode_heartbeat(
 
 int cbor_encode_state(
 		uint8_t *payload, size_t payload_len,
-		const struct state *input,
+		const struct state_readings *input,
 		size_t *payload_len_out);
 
 
@@ -163,6 +151,12 @@ int cbor_encode_guardrail_report(
 int cbor_encode_command(
 		uint8_t *payload, size_t payload_len,
 		const struct command *input,
+		size_t *payload_len_out);
+
+
+int cbor_encode_factory_reset(
+		uint8_t *payload, size_t payload_len,
+		const struct factory_reset *input,
 		size_t *payload_len_out);
 
 

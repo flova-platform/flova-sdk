@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate deterministic Flova Link v1 CBOR/frame conformance vectors.
+"""Generate deterministic Flova Link v2 CBOR/frame conformance vectors.
 
 This intentionally tiny encoder is test tooling, not a protocol runtime. The
 checked-in vectors are validated by the generated zcbor decoder and the Engine
@@ -71,16 +71,15 @@ VECTORS = [
     (0x06, "bootstrap_auth", {0: b"t" * 32, 1: SECRET, 2: "esp-aabbcc", 3: "universal-esp8266", 4: CAPS}),
     (0x07, "bootstrap_committed", [UUID1, 7, 1_800_000_000_000]),
     (0x08, "bootstrap_error", ["invalid_provision_token"]),
-    (0x09, "datastream_bind", [7, ["temperature", "humidity", "relay"]]),
-    (0x0A, "datastream_bound", [7, [17, 18, 19]]),
     (0x10, "heartbeat", [7, 123_456, 1, "1.0.0", "universal_esp32", b"", b"", {0: 1_310_720, 1: 0, 2: "legacy", 3: False}]),
-    (0x11, "state", [7, [[1, 0, True, 9], [2, 2, F32(21.5), 10]]]),
-    (0x12, "command_result", [7, UUID1, 1, 0, 0, True, 9, b""]),
+    (0x11, "state", [[["relay", 0, True, 9], ["temperature", 2, F32(21.5), 10]]]),
+    (0x12, "command_result", [UUID1, "relay", 0, 0, True, 9, b""]),
     (0x13, "config_reported", [7, 0, SHA]),
     (0x14, "ota_reported", [UUID1, 2, "ok", 100]),
     (0x17, "time_request", [42, 123_456]),
     (0x18, "config_ack", [7, 3, 0, "ok"]),
-    (0x20, "command", [7, UUID1, 1, 3, F64(42.25), 9, 1_800_000_030_000, UUID2]),
+    (0x20, "command", [UUID1, "relay", 3, F64(42.25), 9, 1_800_000_030_000, UUID2]),
+    (0x30, "factory_reset", [UUID1, 1_800_000_030_000, UUID2]),
     (0x21, "ingestion_ack", []),
     (0x22, "config_desired", [8, SHA, 3]),
     (0x23, "ota_desired", {0: UUID1, 1: "1.1.0", 2: "https://fw.flova.dev/a.bin", 3: SHA, 4: 262144, 5: "universal-esp8266", 6: UUID2}),
@@ -91,7 +90,7 @@ VECTORS = [
     (0x29, "config_record", {0: 8, 1: 0, 2: {0: 0, 1: 1, 2: UUID1, 3: "relay", 4: 0, 7: [0, False], 8: {0: 1, 1: 5, 2: True, 6: 300}}}),
     (0x2A, "config_end", [8, 2, SHA]),
     (0x2E, "scheduling_ready", []),
-    (0x2F, "scheduling_declarations", [7, 0, 3, [[1, 1], [2, 1], [3, 0]]]),
+    (0x2F, "scheduling_declarations", [0, 3, [["relay", 1], ["temperature", 1], ["humidity", 0]]]),
     (0x7F, "error", ["malformed_payload"]),
     (0x10, "heartbeat_pin_references", [7, 123_456, 1, "1.0.0", "universal_esp32", b"", b"", {0: 1_310_720, 1: 0, 2: "legacy", 3: False}, {**CAPS, 8: True}]),
     (0x06, "bootstrap_pin_references", {0: b"t" * 32, 1: SECRET, 2: "esp-aabbcc", 3: "universal-esp8266", 4: {**CAPS, 8: True}}),
@@ -102,11 +101,11 @@ VECTORS = [
     (0x19, "lifecycle_report_bounds", [0xFFFFFFFFFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 10, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF]),
     (0x1A, "log_event", [123456789, 2, "temperature_high", "Above 80 °C"]),
     (0x1A, "log_event_bounds", [0xFFFFFFFFFFFFFFFF, 0xFFFFFFFF, "a" * 32, "é" * 48]),
-    (0x1B, "guardrail_report", [7, 1, 5, 0xFEDCBA9876543210]),
+    (0x1B, "guardrail_report", [7, "relay", 5, 0xFEDCBA9876543210]),
     (0x10, "heartbeat_guardrails", [7, 123_456, 1, "1.0.0", "universal_esp32", b"", b"", {0: 1_310_720, 1: 0, 2: "legacy", 3: False}, {**CAPS, 8: True, 9: 2}]),
-    (0x20, "guardrail_rearm", [7, UUID1, 1, 0, False, 0, 1_800_000_030_000, UUID2, 0xFEDCBA9876543210]),
-    (0x1B, "guardrail_recovered", [7, 1, 2, 0xFEDCBA9876543213, 1, 0xFEDCBA9876543213]),
-    (0x20, "guardrail_start", [7, UUID1, 1, 0, True, 12, 1_800_000_030_000, UUID2, 0xFEDCBA9876543213]),
+    (0x20, "guardrail_rearm", [UUID1, "relay", 0, False, 0, 1_800_000_030_000, UUID2, 0xFEDCBA9876543210]),
+    (0x1B, "guardrail_recovered", [7, "relay", 2, 0xFEDCBA9876543213, 1, 0xFEDCBA9876543213]),
+    (0x20, "guardrail_start", [UUID1, "relay", 0, True, 12, 1_800_000_030_000, UUID2, 0xFEDCBA9876543213]),
     (0x29, "guardrail_auto_config_record", {0: 8, 1: 2, 2: {0: 3, 1: 1, 2: 9, 5: 15000, 7: [0, False]}}),
     (0x29, "guardrail_config_record", {0: 8, 1: 2, 2: {0: 3, 1: 1, 2: 8, 3: [3, F64(20.0)], 4: [3, F64(30.0)], 5: 15000, 6: 2, 7: [3, F64(4.0)], 8: 2000}}),
     (0x28, "config_begin_settings_delta", {0: 24, 1: 1, 2: SHA, 3: 3, 4: CAPS, 5: UUID1, 6: UUID2, 7: "wss://link.flova.dev/device", 8: UUID1, 9: [23, 1]}),
@@ -133,7 +132,7 @@ def main():
     entries = []
     for index, (message_type, name, semantic) in enumerate(VECTORS, 1):
         payload = encode(semantic)
-        frame = bytes([message_type, 0]) + struct.pack(">H", len(payload)) + struct.pack(">Q", index) + payload
+        frame = bytes([message_type, 2]) + struct.pack(">H", len(payload)) + struct.pack(">Q", index) + payload
         if len(frame) > 512:
             raise ValueError(f"{name} vector exceeds frame limit")
         rows.append({

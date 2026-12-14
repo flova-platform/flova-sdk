@@ -27,6 +27,7 @@ opens until the OTA worker completes and its result is taken.
 | Opening | TLS setup precedes MQTT allocation. A pending asynchronous open times out after 30 seconds; this cannot interrupt a blocking library call. |
 | Session | The codec workspace and MQTT object coexist. CONNECT serialization copies the will and client ID before topic buffers are reused. Disconnect releases the workspace after callback dispatch returns. |
 | Pending records | Received work may outlive transport close until drain or the next handshake. It cannot share the active MQTT or configuration buffer. |
+| Policy queue | Two inbound records share a 1 KiB allocation during policy transfer. End or session close releases it. |
 | Configuration | Runtime staging can overlap all session storage. If allocation fails the frame stays queued and unacknowledged, with another attempt after five seconds while the session survives. A lost session requires retransmission. |
 | Linux lookup | One resolver slot is shared with the worker. Cancellation does not reclaim a running lookup. Completion permits reuse; an outstanding lookup may outlive the facade. |
 

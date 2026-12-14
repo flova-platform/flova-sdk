@@ -47,16 +47,6 @@ struct Link : flova::Link {
   uint32_t messageNonce() const override { return 123; }
   void setReceiver(flova::MessageReceiver r, void* c) override { receiver = r; context = c; }
   bool send(const flova::Message& m) override { if (!online) return false; if (m.kind == flova::MessageKind::StateUpdate) sent.push_back(m); return true; }
-  bool bindDatastreamKeys(flova::DatastreamKeyReader reader, void* ctx,
-                          size_t count, DatastreamId* ids) override {
-    char key[49];
-    for (size_t i = 0; i < count; ++i) {
-      if (!reader(ctx, i, key, sizeof(key)) || strlen(key) != 48) return false;
-      CHECK(key[0] == static_cast<char>('a' + i / 26) && key[1] == static_cast<char>('a' + i % 26));
-      ids[i] = static_cast<DatastreamId>(i + 1);
-    }
-    return true;
-  }
   void ack(uint64_t id) { flova::Message m; m.kind = flova::MessageKind::Acknowledgement; m.messageId = id; receiver(context, m); }
 };
 static unsigned hardwareWrites;

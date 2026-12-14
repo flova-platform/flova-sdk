@@ -135,11 +135,6 @@ class TestHardware final : public flova::Hardware {
 class TestLink final : public FlovaClientLink {
  public:
   bool begin() override { return beginAllowed; }
-  bool bindDatastreams(const char* const*, size_t count, DatastreamId* ids) override {
-    hasBindings = count != 0;
-    for (size_t i = 0; i < count; ++i) ids[i] = static_cast<DatastreamId>(i + 1);
-    return true;
-  }
   bool connected() const override { return online; }
   bool applicationPaused() const override { return maintenance || handshakePaused; }
   bool maintenanceActive() const override { return maintenance; }
@@ -152,15 +147,21 @@ class TestLink final : public FlovaClientLink {
   void schedulingDeclarations(flova::SchedulingReader reader, void*, size_t) override {
     hasScheduler = reader != nullptr;
   }
-  void clearDatastreamBindings() override { hasBindings = false; }
-  bool callbacksDetached() const { return !receiver_ && !context_ && !hasBindings && !hasScheduler; }
+  void streamKeys(flova::DatastreamKeyReader reader, void*) override { hasKeys = reader != nullptr; }
+  bool callbacksDetached() const { return !receiver_ && !context_ && !hasKeys && !hasScheduler; }
   uint32_t messageNonce() const override { return 1; }
   bool configure(const char*, const char*, const char*) override { return true; }
   bool beginBootstrap(const char*, const char*, const char*, const char*,
                       const char*) override { return true; }
   void pollBootstrap() override {}
-  bool takeBootstrapCommitted(FlovaLinkBootstrapCommitted&) override {
-    return false;
+  bool identityReady = false;
+  bool takeBootstrapCommitted(FlovaLinkBootstrapCommitted& committed) override {
+    if (!identityReady) return false;
+    identityReady = false;
+    committed.deviceId.present = true;
+    committed.deviceId.bytes[0] = 1;
+    committed.generation = 0;
+    return true;
   }
   bool takeBootstrapError(char* output, size_t capacity) override {
     if (!bootstrapError || strlen(bootstrapError) >= capacity) return false;
@@ -327,7 +328,7 @@ class TestLink final : public FlovaClientLink {
 
   bool online = false;
   bool beginAllowed = true;
-  bool hasBindings = false;
+  bool hasKeys = false;
   bool hasScheduler = false;
   bool logSupport = false;
   uint64_t logAck = 0;
@@ -721,6 +722,33 @@ void verifyApplyRollback(bool interrupted) {
   link.configurationPending = true;
   recovered.run();
   assert(link.lastReport.status == FlovaLinkResultStatus::Error);
+}
+
+void verifyCredentialOnlyBoot() {
+  TestStorage storage;
+  TestLink link; TestClock clock; TestLogger logger; TestEntropy entropy;
+  TestIdentity identity; TestNetwork network; TestTlsClock tlsClock;
+  TestProvisioning provisioning; TestHardware hardware;
+  network.online = tlsClock.clockReady = true;
+  {
+    FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
+                       clock, logger, entropy, hardware);
+    CHECK(client.begin(true));
+    CHECK(client.provision(flova::ProvisioningHandoff("mqtts://broker.test", "token")) ==
+          FlovaProvisioningResponse::Accepted);
+    client.run();
+    client.run();
+    link.identityReady = true;
+    client.run();
+    CHECK(client.lifecycle() == FlovaLifecycle::Runtime);
+    CHECK(!storage.records.count("prov_pending"));
+    CHECK(storage.records.count("config") == 1);
+  }
+  FlovaClient reboot(link, provisioning, network, tlsClock, identity, storage,
+                     clock, logger, entropy, hardware);
+  CHECK(reboot.begin(false));
+  CHECK(reboot.lifecycle() == FlovaLifecycle::Runtime);
+  CHECK(!hardware.applyCalls);
 }
 
 void verifyFreshSetup() {
@@ -1329,6 +1357,7 @@ int main(int argc, char** argv) {
   assert(storage.records == saved);
   assert(client.prepareForPowerDown() == FlovaPowerDownStatus::Busy);
   verifyPowerDownPreparation();
+  verifyCredentialOnlyBoot();
   verifyFreshSetup();
   if (!verifyBootstrapRecovery()) return 1;
   verifyNetworkSetup();

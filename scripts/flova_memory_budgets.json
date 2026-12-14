@@ -33,6 +33,7 @@
     "mqtt": 1828,
     "configuration": 2248,
     "transport": 2528,
-    "pending_records": 1752
+    "pending_records": 728,
+    "policy_queue": 1024
   }
 }

@@ -201,7 +201,12 @@ struct GuardrailAdmission {
 struct Message {
   MessageKind kind;
   DatastreamId datastreamId;
-  Value value;
+  // Unknown commands have no local slot. Preserve the exact key instead of
+  // a value so the durable rejection can be retried after reconnect.
+  union {
+    Value value;
+    char unresolvedKey[FLOVA_MAX_DATASTREAM_KEY_LENGTH + 1];
+  };
   char commandId[kMaxText];
   char correlationId[kMaxText];
   char reason[kMaxText];
@@ -215,7 +220,7 @@ struct Message {
   uint8_t resultStatus;
   Message()
       : kind(MessageKind::StateUpdate),
-        datastreamId(FLOVA_INVALID_DATASTREAM_ID),
+        datastreamId(FLOVA_INVALID_DATASTREAM_ID), value(),
         revision(0),
         messageId(0),
         timestamp(0),
@@ -262,7 +267,7 @@ class Link {
   virtual bool begin() = 0;
   virtual bool connected() const = 0;
 #if FLOVA_ACTUATOR_CONTROL || FLOVA_OFFLINE_GUARDRAIL_CAPACITY
-  // Return a distinct nonzero epoch for each authenticated binding. Zero
+  // Return a distinct nonzero epoch for each authenticated session. Zero
   // disables cloud handback on adapters that cannot identify a connection.
   virtual uint32_t connectionEpoch() const { return 0; }
 #endif
@@ -282,15 +287,8 @@ class Link {
   virtual void poll() = 0;
   virtual void setReceiver(MessageReceiver receiver, void* context) = 0;
   virtual uint32_t messageNonce() const = 0;
-  virtual bool bindDatastreams(const char* const*, size_t, DatastreamId*) { return false; }
-  virtual bool bindDatastreamKeys(DatastreamKeyReader, void*, size_t, DatastreamId*) { return false; }
-  // Binding may complete after authentication. Adapters must keep the IDs
-  // bounded and expose the completed result through readDatastreamBinding().
-  virtual bool bindingReady() const { return true; }
-  virtual bool readDatastreamBinding(DatastreamId*, size_t) const { return false; }
+  virtual void streamKeys(DatastreamKeyReader, void*) {}
   virtual void schedulingDeclarations(SchedulingReader, void*, size_t) {}
-  // Adapters retaining key pointers or a key reader release them here.
-  virtual void clearDatastreamBindings() {}
 };
 
 class Storage {
@@ -355,12 +353,9 @@ class Device {
       : link_(link), storage_(storage), clock_(clock), logger_(logger), count_(0),
         historyHead_(0), historyCount_(0),
         nextMessageId_(static_cast<uint64_t>(link.messageNonce()) << 32),
-        factoryResetHandler_(nullptr), factoryResetContext_(nullptr), started_(false),
-        bindingPending_(false), bindingFailed_(false) {}
+        factoryResetHandler_(nullptr), factoryResetContext_(nullptr), started_(false) {}
 
-  // Bind names once, restore bounded state, and start the board-supplied link.
-  // A remote binding may complete after begin(); persisted hardware values are
-  // applied from run() after the binding is complete.
+  // Restore local state before networking. A local slot never crosses the wire.
   bool begin() {
     if (started_) return false;
     if (!link_.messageNonce()) return false;
@@ -380,24 +375,10 @@ class Device {
         return false;
     }
     linkAttached_ = true;
+    link_.streamKeys(readKey, this);
     link_.schedulingDeclarations(readScheduling, this, count_);
     link_.setReceiver(receive, this);
-    DatastreamId ids[kMaxDatastreams] = {};
-#if FLOVA_STREAM_DESCRIPTORS_IN_STORAGE
-    if (count_ && !link_.bindDatastreamKeys(readKey, this, count_, ids)) return failBegin();
-#else
-    const char* keys[kMaxDatastreams] = {};
-    for (size_t i = 0; i < count_; ++i) keys[i] = descriptors_[i].key;
-    if (count_ && !link_.bindDatastreams(keys, count_, ids)) return failBegin();
-#endif
-    if (count_ && link_.bindingReady()) {
-      if (!applyBinding(ids)) return failBegin();
-    } else if (count_) {
-      bindingPending_ = true;
-    }
-    // Stored configuration may already have supplied stable runtime IDs.
-    // Restore those values before cloud binding so local hardware can recover
-    // after a power cycle while the network is unavailable.
+    if (!assignLocalIds()) return failBegin();
     restore();
     restoreHistory();
     restoreResults();
@@ -415,9 +396,9 @@ class Device {
     if (!linkAttached_) return;
     link_.setReceiver(nullptr, nullptr);
     link_.schedulingDeclarations(nullptr, nullptr, 0);
-    link_.clearDatastreamBindings();
+    link_.streamKeys(nullptr, nullptr);
     linkAttached_ = false;
-    started_ = bindingPending_ = bindingFailed_ = false;
+    started_ = false;
   }
 
   // Call from the board loop. Hardware handlers and queued remote commands
@@ -440,24 +421,9 @@ class Device {
     serviceActuators();
 #endif
     if (link_.applicationPaused()) return;
-    if (bindingPending_) {
-      if (link_.bindingReady()) {
-        DatastreamId ids[kMaxDatastreams] = {};
-        if (!link_.readDatastreamBinding(ids, count_) || !applyBinding(ids)) {
-          bindingFailed_ = true;
-          bindingPending_ = false;
-          return;
-        }
-        bindingPending_ = false;
-        // Direct portable integrations may not have IDs until binding.
-        restore();
-        restoreHistory();
-        restoreResults();
-      }
-    }
     applyRestoredHardware();
     flushDuePersistence();
-    if (!publishOutbound || !started_ || bindingPending_ || bindingFailed_ || !link_.connected()) return;
+    if (!publishOutbound || !started_ || !link_.connected()) return;
     if (retryNotBefore_ && clock_.milliseconds() < retryNotBefore_) return;
 #if FLOVA_OFFLINE_GUARDRAIL_CAPACITY
     publishGuardrailStatuses();
@@ -504,7 +470,7 @@ class Device {
       if (states_[i].id == id) return states_[i].scheduling;
     return Scheduling::Disabled;
   }
-  bool ready() const { return started_ && !bindingPending_ && !bindingFailed_ && link_.connected(); }
+  bool ready() const { return started_ && link_.connected(); }
   uint64_t originateMessageId() { return ++nextMessageId_; }
 
   void setFactoryResetHandler(FactoryResetHandler handler, void* context) {
@@ -977,12 +943,20 @@ class Device {
 
   ParameterState* parameterFor(const char* key) {
     if (!key || !*key || strnlen(key, FLOVA_MAX_DATASTREAM_KEY_LENGTH + 1) > FLOVA_MAX_DATASTREAM_KEY_LENGTH) return nullptr;
+#if FLOVA_PARAMETER_CAPACITY
     for (size_t i = 0; i < parameterCount_; ++i)
       if (!strcmp(parameters_[i].key, key)) return &parameters_[i];
+#endif
     return nullptr;
   }
 
   template <typename T> ParameterState* registerParameter(const char* key, const T& defaultValue) {
+#if !FLOVA_PARAMETER_CAPACITY
+    static_assert(sizeof(T) == 0, "Define FLOVA_PARAMETER_CAPACITY before including Flova to use remote settings");
+    (void)key;
+    (void)defaultValue;
+    return nullptr;
+#else
     if (started_ || !key || !*key || strnlen(key, FLOVA_MAX_DATASTREAM_KEY_LENGTH + 1) > FLOVA_MAX_DATASTREAM_KEY_LENGTH) return nullptr;
     if (ParameterState* existing = parameterFor(key)) return existing->valueType == Codec<T>::encode(defaultValue).type ? existing : nullptr;
     if (parameterCount_ >= FLOVA_PARAMETER_CAPACITY) return nullptr;
@@ -993,6 +967,7 @@ class Device {
     parameter.valueType = encoded.type;
     parameter.value = encoded;
     return &parameter;
+#endif
   }
 
 #if FLOVA_STREAM_DESCRIPTORS_IN_STORAGE
@@ -1107,6 +1082,7 @@ class Device {
     Quality quality : 2;
     bool hasValue : 1;
     bool dirty : 1;
+    bool retryAlone : 1;
     bool restorePending : 1;
     bool persistenceDirty : 1;
     bool persistenceStored : 1;
@@ -1122,7 +1098,7 @@ class Device {
     State() : valueType(ValueType::Text), mode(Mode::State),
         offline(OfflinePolicy::KeepLatest), persistence(PersistencePolicy::None),
         origin(Origin::Unknown), quality(Quality::Stale), hasValue(false),
-        dirty(false), restorePending(false), persistenceDirty(false),
+        dirty(false), retryAlone(false), restorePending(false), persistenceDirty(false),
         persistenceStored(false), writeKind(WriteHandlerKind::None),
         safetyPolicy(0)
 #if FLOVA_STREAM_DESCRIPTORS_IN_STORAGE
@@ -1429,6 +1405,23 @@ class Device {
     else state.payload.scalar = value.scalar;
   }
 
+  // Numeric slots are local to one build. Persist the exact key wherever
+  // a slot can outlive that build, including indeterminate command intents.
+  struct StoredKey {
+    char key[FLOVA_MAX_DATASTREAM_KEY_LENGTH + 1] = {};
+    bool capture(Device& device, const State& state) {
+      return readKey(&device, &state - device.states_, key, sizeof(key));
+    }
+    State* resolve(Device& device) const {
+      if (!key[0] || !memchr(key, 0, sizeof(key))) return nullptr;
+      for (size_t i = 0; i < device.count_; ++i) {
+        const Descriptor* descriptor = device.descriptorFor(i);
+        if (descriptor && !strcmp(key, descriptor->key)) return &device.states_[i];
+      }
+      return nullptr;
+    }
+  };
+
   // The ledger owns the exact persisted record, its volatile index, and all
   // slot transitions. Device supplies command effects and delivery timing.
   class CommandOutcomes {
@@ -1439,12 +1432,14 @@ class Device {
       bool active = false;
       uint64_t sentAt = 0;  // Existing disk field; contains the durable sequence.
       Message message;
+      StoredKey stream;
     };
     struct Index {
       uint64_t messageId = 0;
       uint64_t sentAt = 0;
       uint64_t sequence = 0;
       uint32_t fingerprint = 0;
+      DatastreamId localId = 0;
       bool active = false;
     };
 
@@ -1462,6 +1457,7 @@ class Device {
           return Lookup::StorageFailed;
         if (strcmp(workspace_.message.commandId, commandId) != 0) continue;
         slot = i;
+        workspace_.message.datastreamId = slots_[i].localId;
         return Lookup::Found;
       }
       return Lookup::Missing;
@@ -1477,7 +1473,10 @@ class Device {
       return slot;
     }
 
-    bool reserve(Storage& storage, size_t slot, const Message& intent) {
+    bool reserve(Device& device, Storage& storage, size_t slot, const Message& intent) {
+      workspace_.stream = StoredKey();
+      State* state = device.stateForId(intent.datastreamId);
+      if (state && !workspace_.stream.capture(device, *state)) return false;
       return store(storage, slot, intent, ++sequence_);
     }
 
@@ -1513,16 +1512,24 @@ class Device {
         ++diagnostics.storageFailures;
         return;
       }
+      workspace_.message.datastreamId = entry.localId;
       link.send(workspace_.message);
     }
 
     bool active(size_t slot) const { return slots_[slot].active; }
 
     template <typename Observe>
-    void restore(Storage& storage, Observe observe) {
+    void restore(Device& device, Storage& storage, Observe observe) {
       for (size_t i = 0; i < kCapacity; ++i) {
         char key[16]; formatKey(key, i);
         if (!storage.read(key, &workspace_, sizeof(workspace_)) || !valid(workspace_)) continue;
+        if (flovaValidDatastreamId(workspace_.message.datastreamId)) {
+          State* state = workspace_.stream.resolve(device);
+          if (!state) continue;
+          // Remap only in RAM. Reordering declarations must never require
+          // rewriting a durable command intent before duplicate detection.
+          workspace_.message.datastreamId = state->id;
+        }
         index(i);
         if (workspace_.sentAt > sequence_) sequence_ = workspace_.sentAt;
         observe(workspace_.message);
@@ -1570,7 +1577,9 @@ class Device {
              strnlen(record.message.commandId, kMaxText) < kMaxText &&
              strnlen(record.message.correlationId, kMaxText) < kMaxText &&
              strnlen(record.message.reason, kMaxText) < kMaxText &&
-             validValue(record.message.value) &&
+             (record.message.datastreamId ? validValue(record.message.value) :
+              record.message.kind == MessageKind::Error &&
+              strnlen(record.message.unresolvedKey, sizeof(record.message.unresolvedKey)) <= FLOVA_MAX_DATASTREAM_KEY_LENGTH) &&
              (record.message.kind == MessageKind::Acknowledgement ||
               record.message.kind == MessageKind::Error);
     }
@@ -1581,6 +1590,7 @@ class Device {
       entry.sentAt = 0;
       entry.sequence = workspace_.sentAt;
       entry.fingerprint = fingerprint(workspace_.message.commandId);
+      entry.localId = workspace_.message.datastreamId;
       entry.active = workspace_.active;
     }
 
@@ -1588,7 +1598,7 @@ class Device {
       workspace_.magic = kMagic;
       workspace_.active = true;
       workspace_.sentAt = sequence;
-      // Preserve the existing ABI-local record and exact byte verification.
+      // Verify the exact bytes before allowing any hardware effect.
       memcpy(&workspace_.message, &message, sizeof(message));
       char key[16]; formatKey(key, slot);
       if (!storage.write(key, &workspace_, sizeof(workspace_)) ||
@@ -1604,12 +1614,13 @@ class Device {
     Index slots_[kCapacity];
     mutable Record workspace_;
   };
-  struct Persisted { uint32_t magic; DatastreamId datastreamId; Value value; uint32_t revision; };
-  struct HistoryRecord { DatastreamId datastreamId; Value value; uint64_t messageId; uint64_t timestamp; uint64_t monotonic; uint64_t expiresAt; Origin origin; uint32_t revision; };
+  struct Persisted { StoredKey stream; uint32_t magic; DatastreamId datastreamId; Value value; uint32_t revision; };
+  struct HistoryRecord { StoredKey stream; Value value; uint64_t messageId; uint64_t timestamp; uint64_t monotonic; uint64_t expiresAt; Origin origin; uint32_t revision; };
   struct HistoryMeta { uint32_t magic; uint16_t head; uint16_t count; };
 
   State* state(const char* key, ValueType type) {
-    if (!key || !*key || strlen(key) > FLOVA_MAX_DATASTREAM_KEY_LENGTH) return nullptr;
+    if (!key || !*key || strlen(key) > FLOVA_MAX_DATASTREAM_KEY_LENGTH ||
+        !strcmp(key, "__flova.factory_reset")) return nullptr;
     for (size_t i = 0; i < count_; ++i) {
       const Descriptor* descriptor = descriptorFor(i);
       if (!descriptor) return nullptr;
@@ -1622,6 +1633,13 @@ class Device {
     if (!writeDescriptor(count_, initial)) return nullptr;
     State& out = states_[count_++];
     out.valueType = type;
+    // Sensor helpers may first resolve inside loop(), after begin().
+    if (started_) {
+      DatastreamId local = 1;
+      while (stateForId(local)) ++local;
+      out.id = local;
+      link_.schedulingDeclarations(readScheduling, this, count_);
+    }
     return &out;
   }
   State* find(const char* key, ValueType type) {
@@ -1642,6 +1660,7 @@ class Device {
     return writeDescriptor(slot, descriptor);
   }
   State* stateForId(DatastreamId id) {
+    if (!flovaValidDatastreamId(id)) return nullptr;
     for (size_t i = 0; i < count_; ++i)
       if (states_[i].id == id) return &states_[i];
     return 0;
@@ -1652,16 +1671,17 @@ class Device {
     detachLink();
     return false;
   }
-  bool applyBinding(const DatastreamId* ids) {
-    if (!ids) return false;
+  bool assignLocalIds() {
+    DatastreamId next = 1;
     for (size_t i = 0; i < count_; ++i) {
-      if (!flovaValidDatastreamId(ids[i])) return false;
-      for (size_t prior = 0; prior < i; ++prior) if (ids[prior] == ids[i]) return false;
-    }
-    for (size_t i = 0; i < count_; ++i) {
-      states_[i].id = ids[i];
-      if (states_[i].hasValue && states_[i].offline == OfflinePolicy::KeepLatest)
-        states_[i].dirty = true;
+      State& state = states_[i];
+      if (!flovaValidDatastreamId(state.id)) {
+        while (stateForId(next)) ++next;
+        state.id = next++;
+      }
+      if (stateForId(state.id) != &state) return false;
+      if (state.hasValue && state.offline == OfflinePolicy::KeepLatest)
+        state.dirty = true;
     }
     return true;
   }
@@ -1793,7 +1813,7 @@ class Device {
     // the hardware/result gap must never silently execute the operation again.
     Message intent;
     fillReply(intent, request, WriteResult::failure("command_outcome_unknown"), nullptr);
-    if (commandOutcomes_.reserve(storage_, slot, intent)) return true;
+    if (commandOutcomes_.reserve(*this, storage_, slot, intent)) return true;
     ++diagnostics_.storageFailures;
     return false;
   }
@@ -2050,7 +2070,10 @@ class Device {
       bool pending = false;
       for (const auto& delivery : deliveries_)
         if (delivery.messageId && delivery.slot == slot) pending = true;
-      if (!pending) batch.slots[count++] = static_cast<uint16_t>(slot);
+      if (pending) continue;
+      if (states_[slot].retryAlone && count) break;
+      batch.slots[count++] = static_cast<uint16_t>(slot);
+      if (states_[slot].retryAlone) break;
     }
     if (!count) { batchWaiting_ = false; return; }
     if (!batchWaiting_ && batchFlushMs_) {
@@ -2109,13 +2132,19 @@ class Device {
   }
 
   bool finishDelivery(uint64_t messageId, bool rejected) {
+    // Engine validates a state batch atomically. Isolate a rejected group
+    // once so one invalid stream cannot discard valid siblings.
+    size_t group = 0;
+    if (rejected) for (const auto& delivery : deliveries_)
+      if (delivery.messageId == messageId) ++group;
     bool found = false;
     for (auto& delivery : deliveries_) {
       if (!delivery.messageId || delivery.messageId != messageId) continue;
       State& state = states_[delivery.slot];
-      if (state.revision == delivery.revision) state.dirty = false;
+      state.retryAlone = group > 1 && state.revision == delivery.revision;
+      if (!state.retryAlone && state.revision == delivery.revision) state.dirty = false;
       delivery = Delivery{};
-      if (rejected) ++diagnostics_.rejectedDeliveries;
+      if (rejected && group == 1) ++diagnostics_.rejectedDeliveries;
       found = true;
     }
     return found;
@@ -2138,7 +2167,8 @@ class Device {
     reply.revision = request.revision;
     reply.resultStatus = accepted ? 0 : result.status == WriteStatus::Rejected ? 4 : 3;
     if (result.status == WriteStatus::NoChange) reply.resultStatus = 2;
-    if (state && state->hasValue) reply.value = readValue(*state);
+    if (!request.datastreamId) Value::copy(reply.unresolvedKey, request.unresolvedKey);
+    else if (state && state->hasValue) reply.value = readValue(*state);
   }
 
   void queueResult(const Message& message) {
@@ -2164,7 +2194,9 @@ class Device {
 
   bool persist(const State& state) {
     if (!flovaValidDatastreamId(state.id)) return false;
-    Persisted record; record.magic = 0x464C4F57UL; record.datastreamId = state.id; record.value = readValue(state); record.revision = state.revision;
+    Persisted record;
+    if (!record.stream.capture(*this, state)) return false;
+    record.magic = 0x464C4F57UL; record.datastreamId = state.id; record.value = readValue(state); record.revision = state.revision;
     char key[24]; snprintf(key, sizeof(key), "dsid:%u", static_cast<unsigned>(state.id)); return storage_.write(key, &record, sizeof(record));
   }
 
@@ -2201,7 +2233,7 @@ class Device {
     for (size_t i = 0; i < count_; ++i) if (states_[i].persistence != PersistencePolicy::None) {
       if (!flovaValidDatastreamId(states_[i].id)) continue;
       char key[24]; snprintf(key, sizeof(key), "dsid:%u", static_cast<unsigned>(states_[i].id)); Persisted restored;
-      if (!states_[i].persistenceDirty && storage_.read(key, &restored, sizeof(restored)) && restored.magic == 0x464C4F57UL && restored.datastreamId == states_[i].id && restored.value.type == states_[i].valueType && validValue(restored.value)) { storeValue(states_[i], restored.value); states_[i].revision = restored.revision; states_[i].hasValue = true; states_[i].origin = Origin::DeviceRestore; states_[i].quality = Quality::Good; states_[i].persistenceStored = true; states_[i].restorePending = states_[i].writeKind != WriteHandlerKind::None; }
+      if (!states_[i].persistenceDirty && storage_.read(key, &restored, sizeof(restored)) && restored.magic == 0x464C4F57UL && restored.datastreamId == states_[i].id && restored.stream.resolve(*this) == &states_[i] && restored.value.type == states_[i].valueType && validValue(restored.value)) { storeValue(states_[i], restored.value); states_[i].revision = restored.revision; states_[i].hasValue = true; states_[i].origin = Origin::DeviceRestore; states_[i].quality = Quality::Good; states_[i].persistenceStored = true; states_[i].restorePending = states_[i].writeKind != WriteHandlerKind::None; }
     }
   }
 
@@ -2244,7 +2276,8 @@ class Device {
       diagnostics_.queueOverflow++; diagnostics_.droppedHistory++; return false;
     }
     size_t slot = (historyHead_ + historyCount_) % FLOVA_HISTORY_CAPACITY; HistoryRecord& record = historyWorkspace_;
-    record.datastreamId = state.id; record.value = readValue(state); record.messageId = originateMessageId(); record.timestamp = clock_.utcValid() ? clock_.utcMilliseconds() : 0; record.monotonic = clock_.milliseconds(); record.expiresAt = record.timestamp && history.maximumAgeSeconds ? record.timestamp + static_cast<uint64_t>(history.maximumAgeSeconds) * 1000 : 0; record.origin = state.origin; record.revision = state.revision; historyCount_++;
+    if (!record.stream.capture(*this, state)) return false;
+    record.value = readValue(state); record.messageId = originateMessageId(); record.timestamp = clock_.utcValid() ? clock_.utcMilliseconds() : 0; record.monotonic = clock_.milliseconds(); record.expiresAt = record.timestamp && history.maximumAgeSeconds ? record.timestamp + static_cast<uint64_t>(history.maximumAgeSeconds) * 1000 : 0; record.origin = state.origin; record.revision = state.revision; historyCount_++;
     char key[24]; snprintf(key, sizeof(key), "history:%u", (unsigned)slot);
     if (!storage_.write(key, &record, sizeof(record))) {
       historyCount_--; diagnostics_.storageFailures++; return false;
@@ -2268,7 +2301,12 @@ class Device {
     Message message;
     message.kind = MessageKind::StateUpdate;
     message.messageId = record.messageId;
-    message.datastreamId = record.datastreamId;
+    State* source = record.stream.resolve(*this);
+    if (!source || source->valueType != record.value.type) {
+      dropOldest(false, true);
+      return;
+    }
+    message.datastreamId = source->id;
     message.value = record.value;
     message.timestamp = record.timestamp;
     message.monotonic = record.monotonic;
@@ -2363,7 +2401,7 @@ class Device {
     }
   }
   void restoreResults() {
-    commandOutcomes_.restore(storage_, [this](const Message& result) {
+    commandOutcomes_.restore(*this, storage_, [this](const Message& result) {
       State* state = stateForId(result.datastreamId);
       if (state && result.kind == MessageKind::Acknowledgement &&
           result.revision > state->lastCloudRevision)
@@ -2425,7 +2463,10 @@ class Device {
   uint64_t historyHeadExpiresAt_ = 0;
   uint64_t historyReadRetryAt_ = 0;
   bool historyHeadCached_ = false;
-  ParameterState parameters_[FLOVA_PARAMETER_CAPACITY]; size_t parameterCount_ = 0;
+#if FLOVA_PARAMETER_CAPACITY
+  ParameterState parameters_[FLOVA_PARAMETER_CAPACITY];
+  size_t parameterCount_ = 0;
+#endif
 #if FLOVA_STREAM_DESCRIPTORS_IN_STORAGE
   struct CachedDescriptor {
     Descriptor value;
@@ -2451,7 +2492,7 @@ class Device {
   uint64_t historyLastSentAt_ = 0;
   Diagnostics diagnostics_;
   FactoryResetHandler factoryResetHandler_; void* factoryResetContext_;
-  bool started_, bindingPending_, bindingFailed_;
+  bool started_;
   bool linkAttached_ = false;
 };
 
@@ -2466,10 +2507,6 @@ template <typename T> class Datastream {
   Datastream() : device_(nullptr), slot_(kMaxDatastreams) {}
   Datastream(Device& device, Device::State* state) : device_(&device), slot_(state ? static_cast<uint16_t>(state - device.states_) : kMaxDatastreams) {}
   bool valid() const { return state() != nullptr; }
-  bool bound() const {
-    const Device::State* current = state();
-    return current && flovaValidDatastreamId(current->id);
-  }
   bool hasValue() const {
     const Device::State* current = state();
     return current && current->hasValue;

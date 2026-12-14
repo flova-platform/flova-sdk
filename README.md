@@ -63,6 +63,8 @@ FlovaSDK is the official embedded C++ SDK for connecting ESP32, ESP8266, Linux, 
 
 It provides a simple interface for device provisioning, configuration, typed datastreams, and communication with Flova.
 
+[Upgrading to Link v2](protocol/README.md#upgrading-to-link-v2) requires a coordinated Engine and firmware upgrade. Devices exchange datastream keys over MQTT/TLS using CBOR. Ordinary reports and commands can start after authentication. For remote settings on ESP, set `FLOVA_PARAMETER_CAPACITY` across your build.
+
 ## Installation
 
 **PlatformIO**

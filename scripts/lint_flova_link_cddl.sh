@@ -2,7 +2,7 @@
 set -eu
 
 repo_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-schema=${1:-"$repo_dir/protocol/flova-link-v1.cddl"}
+schema=${1:-"$repo_dir/protocol/flova-link-v2.cddl"}
 failed=0
 
 command -v rg >/dev/null 2>&1 || {

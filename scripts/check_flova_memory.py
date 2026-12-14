@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def phase_sizes(elf, limits):
     """Use target DWARF layouts, never host pointer sizes or guessed phase sums."""
     names = {'Workspace': 'transport', 'PendingRecords': 'pending_records',
-             'ConfigurationMemory': 'configuration', 'FlovaMqtt': 'mqtt'}
+             'ConfigurationMemory': 'configuration', 'PolicyQueue': 'policy_queue', 'FlovaMqtt': 'mqtt'}
     sizes = {}
     info = subprocess.check_output(['readelf', '--debug-dump=info', str(elf)], text=True)
     for name, size in re.findall(r'DW_AT_name[^\n]*: (\w+)\n[^\n]*DW_AT_byte_size\s*:\s*(\d+)', info):
@@ -85,7 +85,7 @@ def main():
             phases = {
                 'link_handshake': tls['minimum_link_heap'],
                 'connected': connected,
-                'configuration': connected + work['configuration'],
+                'configuration': connected + work['configuration'] + work['policy_queue'],
                 'ota': tls['minimum_ota_heap'],
             }
             for phase, required in phases.items():

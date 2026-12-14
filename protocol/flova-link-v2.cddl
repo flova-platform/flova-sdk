@@ -1,4 +1,4 @@
-; Flova Link v1 payload contract.
+; Flova Link v2 payload contract.
 ;
 ; The 12-byte outer frame selects exactly one entry type below. Payloads are
 ; deterministic CBOR (RFC 8949 section 4.2.1). The protocol never carries a
@@ -37,7 +37,7 @@ typed-value-fields =
   (value-text-type: 4, value-text: short-text)
 typed-value = [typed-value-fields]
 
-; 0x01..0x0a authentication, bootstrap, and datastream binding.
+; 0x01..0x08 authentication and bootstrap.
 auth = [auth-device-id: uuid, auth-secret: secret]
 auth-ok = [auth-server-utc-ms: uint64, auth-heartbeat-ms: uint32, auth-frame-bytes: 512, auth-connection-generation: uint32]
 auth-error = [auth-error-code: error-code]
@@ -76,18 +76,11 @@ capability-history-bytes = uint16
 bootstrap-committed = [committed-device-id: uuid, committed-generation: generation, committed-server-utc-ms: uint64]
 bootstrap-error = [bootstrap-error-code: error-code]
 
-; 0x09..0x0a authenticated declaration binding. The response is positional:
-; each ID corresponds to the key at the same array index in datastream-bind.
-datastream-bind = [binding-generation: generation, binding-keys: datastream-binding-keys]
-datastream-binding-keys = [1*64 (tstr .size (1..48))]
-datastream-bound = [bound-generation: generation, bound-ids: datastream-bound-ids]
-datastream-bound-ids = [1*64 compact-id]
+stream-key = tstr .size (1..48)
 
-; Negotiated by PING(UINT64_MAX-1); older Engines respond only PONG.
-; At most four ordered chunks form one declaration. No partial grants.
 scheduling-ready = []
-scheduling-declarations = [scheduling-generation: generation, scheduling-offset: 0..64, scheduling-total: 0..64, scheduling-streams: [0*16 scheduling-stream]]
-scheduling-stream = [scheduling-id: compact-id, scheduling-mode: 0..1]
+scheduling-declarations = [scheduling-offset: 0..64, scheduling-total: 0..64, scheduling-streams: [0*8 scheduling-stream]]
+scheduling-stream = [scheduling-key: stream-key, scheduling-mode: 0..1]
 
 ; 0x10..0x18 device-to-Engine hot-path messages.
 heartbeat = [heartbeat-generation: generation, heartbeat-uptime-ms: uint64, heartbeat-status: uint8, heartbeat-firmware-version: tstr .size (1..32), heartbeat-firmware-target: tstr .size (1..32), heartbeat-running-release-id: empty-id / uuid, heartbeat-last-install-id: empty-id / uuid, heartbeat-ota-profile: ota-profile, ? heartbeat-capabilities: capabilities]
@@ -99,14 +92,14 @@ ota-profile = {
   ? ota-boot-state: 4 => 0..2,
   ? ota-rollback-reason: 5 => tstr .size (1..48)
 }
-state = [state-generation: generation, state-values: state-readings]
+state = [state-values: state-readings]
 state-readings = [1*4 state-reading]
-state-reading = [reading-compact-id: compact-id, typed-value-fields, reading-revision: uint32]
+state-reading = [reading-key: stream-key, typed-value-fields, reading-revision: uint32]
 
 command-result = command-result-ok / command-result-error
-command-result-ok = [result-ok-generation: generation, result-ok-command-id: uuid, result-ok-compact-id: compact-id, result-ok-status: 0..2, typed-value-fields, result-ok-version: uint32, result-ok-correlation-id: correlation-id]
+command-result-ok = [result-ok-command-id: uuid, result-ok-key: stream-key, result-ok-status: 0..2, typed-value-fields, result-ok-version: uint32, result-ok-correlation-id: correlation-id]
 ; Error result status 3 is an uncertain failure. Status 4 is explicit rejection.
-command-result-error = [result-error-generation: generation, result-error-command-id: uuid, result-error-compact-id: compact-id, result-error-status: 3..255, result-error-code: error-code, result-error-message: long-text, result-error-version: uint32, result-error-correlation-id: correlation-id]
+command-result-error = [result-error-command-id: uuid, result-error-key: stream-key, result-error-status: 3..255, result-error-code: error-code, result-error-message: long-text, result-error-version: uint32, result-error-correlation-id: correlation-id]
 
 config-reported = [reported-config-generation: generation, reported-config-status: 0..255, reported-config-checksum: sha256]
 ota-reported = [reported-ota-id: uuid, reported-ota-status: 0..255, reported-ota-error: error-code, reported-ota-progress: uint32]
@@ -127,10 +120,11 @@ log-event = [event-boot-id: uint64, event-sequence: uint32, event-code: tstr .si
 lifecycle-ready = []
 
 ; 0x20..0x27 Engine-to-device hot-path and reliability messages.
-guardrail-report = [guardrail-generation: generation, guardrail-stream: compact-id, guardrail-status: 1..7, guardrail-latch: uint64, ? (guardrail-incident: 1..5, guardrail-incident-id: uint64)]
+guardrail-report = [guardrail-generation: generation, guardrail-stream: stream-key, guardrail-status: 1..7, guardrail-latch: uint64, ? (guardrail-incident: 1..5, guardrail-incident-id: uint64)]
 
 ; A latch with version 0 requests legacy manual rearm. A latch with a positive version binds an automatic-policy start.
-command = [command-generation: generation, command-id: uuid, command-compact-id: compact-id, typed-value-fields, command-desired-version: uint32, command-expires-at-utc-ms: uint64, command-correlation-id: correlation-id, ? command-guardrail-latch: uint64]
+command = [command-id: uuid, command-key: stream-key, typed-value-fields, command-desired-version: uint32, command-expires-at-utc-ms: uint64, command-correlation-id: correlation-id, ? command-guardrail-latch: uint64]
+factory-reset = [reset-id: uuid, reset-expires: uint64, reset-correlation: correlation-id]
 ingestion-ack = []
 config-desired = [desired-config-generation: generation, desired-config-checksum: sha256, desired-config-record-count: uint32]
 ota-desired = {

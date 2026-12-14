@@ -7,8 +7,6 @@ type,name,direction,payload_type,reliability
 0x06,bootstrap_auth,device_to_engine,bootstrap-auth,session
 0x07,bootstrap_committed,engine_to_device,bootstrap-committed,durable
 0x08,bootstrap_error,engine_to_device,bootstrap-error,session
-0x09,datastream_bind,device_to_engine,datastream-bind,session
-0x0a,datastream_bound,engine_to_device,datastream-bound,session
 0x10,heartbeat,device_to_engine,heartbeat,best_effort
 0x11,state,device_to_engine,state,durable
 0x12,command_result,device_to_engine,command-result,durable
@@ -32,4 +30,5 @@ type,name,direction,payload_type,reliability
 0x2d,lifecycle_ready,engine_to_device,lifecycle-ready,session
 0x2e,scheduling_ready,engine_to_device,scheduling-ready,session
 0x2f,scheduling_declarations,device_to_engine,scheduling-declarations,session
+0x30,factory_reset,engine_to_device,factory-reset,durable
 0x7f,error,bidirectional,error,session

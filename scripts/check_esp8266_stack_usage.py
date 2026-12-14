@@ -34,8 +34,8 @@ ESP8266_LIMITS = LINK_LIMITS + (
     ("finishConfigurationVerification", re.compile(r"finishConfigurationVerification\(\)"), 256),
     ("processOta", re.compile(r"FlovaClient::processOta\(\)"), 512),
     ("FlovaEsp8266Platform::installOta", re.compile(r"FlovaEsp8266Platform::installOta\("), 768),
-    ("sendDatastreamBinding", re.compile(r"sendDatastreamBinding\(\)"), 768),
-    ("handleDatastreamBound", re.compile(r"handleDatastreamBound\("), 768),
+    ("sendSchedulingDeclarations", re.compile(r"sendSchedulingDeclarations\(\)"), 512),
+    ("handleCommand", re.compile(r"handleCommand\("), 512),
     ("dispatchPendingFrame", re.compile(r"dispatchPendingFrame\(\)"), 256),
     ("Device::receive", re.compile(r"Device::receive\(const flova::Message&\)"), 128),
     ("ArduinoFlovaLink::accept", re.compile(r"ArduinoFlovaLink::accept\("), 64),
@@ -48,7 +48,8 @@ ESP8266_LIMITS = LINK_LIMITS + (
 )
 
 OPTIONAL_LIMITS = {
-    "sendDatastreamBinding",
+    "sendSchedulingDeclarations",
+    "handleCommand",
     # With schedule restoration removed, these are inlined into the checked
     # stepConfigurationWork frame (confirmed by the linked symbol table).
     "stepConfigurationSemantic",

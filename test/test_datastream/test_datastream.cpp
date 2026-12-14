@@ -24,16 +24,6 @@ class TestLink final : public flova::Link {
     context_ = context;
   }
   uint32_t messageNonce() const override { return 0x12345678UL; }
-  bool bindDatastreams(const char* const* keys, size_t count,
-                       DatastreamId* ids) override {
-    if ((count && (!keys || !ids)) || count > FLOVA_DATASTREAM_CAPACITY)
-      return false;
-    for (size_t i = 0; i < count; ++i) {
-      if (!keys[i] || !keys[i][0]) return false;
-      ids[i] = static_cast<DatastreamId>(i + 1);
-    }
-    return true;
-  }
   void inject(const flova::Message& message) {
     if (receiver_) receiver_(context_, message);
   }

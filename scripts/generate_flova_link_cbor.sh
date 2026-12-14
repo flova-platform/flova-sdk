@@ -4,7 +4,7 @@ set -eu
 repo_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 generated_dir="$repo_dir/protocol/generated/firmware"
 generator="$repo_dir/third_party/zcbor/zcbor/zcbor.py"
-schema="$repo_dir/protocol/flova-link-v1.cddl"
+schema="$repo_dir/protocol/flova-link-v2.cddl"
 
 python3 "$generator" code \
   --decode --encode \
@@ -13,9 +13,9 @@ python3 "$generator" code \
   --cddl "$schema" \
   --entry-types \
   auth auth-ok auth-error ping pong bootstrap-auth bootstrap-committed \
-   bootstrap-error datastream-bind datastream-bound scheduling-ready scheduling-declarations heartbeat state command-result config-reported \
+   bootstrap-error scheduling-ready scheduling-declarations heartbeat state command-result config-reported \
   ota-reported   time-request config-ack lifecycle-report lifecycle-ready log-event guardrail-report \
-  command ingestion-ack config-desired ota-desired  \
+  command factory-reset ingestion-ack config-desired ota-desired  \
   time-response flow-control message-rejected config-begin config-record \
   config-end      error \
   --output-c "$generated_dir/src/flova_link.c" \

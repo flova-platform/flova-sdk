@@ -27,7 +27,6 @@ class TestLink : public flova::Link {
     return online;
   }
   bool send(const flova::Message& message) override { sends++; last = message; if (message.kind == flova::MessageKind::Acknowledgement || message.kind == flova::MessageKind::Error) lastResult = message; if (message.kind == flova::MessageKind::StateUpdate) { if (message.value.type == flova::ValueType::Float) stateValues[stateSends] = message.value.scalar.floating; stateSends++; } if (message.kind == flova::MessageKind::Error) { errorSends++; lastError = message; } return online; }
-  bool bindDatastreams(const char* const*, size_t count, DatastreamId* ids) override { boundCount = count; for (size_t i = 0; i < count; ++i) ids[i] = static_cast<DatastreamId>(i + 1); return count <= FLOVA_MAX_ACTIVE_DATASTREAMS; }
   void poll() override {}
   void setReceiver(flova::MessageReceiver callback, void* value) override { receiver = callback; context = value; }
   uint32_t messageNonce() const override { return 0x12345678UL; }
@@ -38,27 +37,8 @@ class TestLink : public flova::Link {
     message.messageId = messageId;
     inject(message);
   }
-  size_t boundCount = 0;
-};
-class InvalidBindingLink : public TestLink { public: bool bindDatastreams(const char* const*, size_t count, DatastreamId* ids) override { if (count) ids[0] = FLOVA_INVALID_DATASTREAM_ID; return true; } };
-class DuplicateBindingLink : public TestLink { public: bool bindDatastreams(const char* const*, size_t count, DatastreamId* ids) override { for (size_t i = 0; i < count; ++i) ids[i] = 1; return true; } };
-class AsyncBindingLink : public TestLink {
- public:
-  bool bindDatastreams(const char* const*, size_t count, DatastreamId* ids) override {
-    boundCount = count;
-    for (size_t i = 0; i < count; ++i) { ids[i] = FLOVA_INVALID_DATASTREAM_ID; pendingIds[i] = static_cast<DatastreamId>(i + 10); }
-    return count <= FLOVA_MAX_ACTIVE_DATASTREAMS;
-  }
-  bool bindingReady() const override { return ready; }
-  bool readDatastreamBinding(DatastreamId* ids, size_t count) const override {
-    if (!ready || count != boundCount) return false;
-    for (size_t i = 0; i < count; ++i) ids[i] = pendingIds[i];
-    return true;
-  }
-  void poll() override { if (autoReady) ready = true; }
-  bool ready = false;
-  bool autoReady = true;
-  DatastreamId pendingIds[FLOVA_MAX_ACTIVE_DATASTREAMS] = {};
+  size_t declared = 0;
+  void schedulingDeclarations(flova::SchedulingReader, void*, size_t count) override { declared = count; }
 };
 class TestStorage : public flova::Storage { public:
   std::map<std::string, std::vector<uint8_t>> records;
@@ -379,7 +359,7 @@ static void verifyFullCapacityAndIntegerSafety() {
   assert(device.datastreamCount() == 64 && device.begin());
   assert(!device.datastream<bool>("overflow").write(true).accepted());
   device.run();
-  assert(link.boundCount == 64);
+  assert(link.declared == 64);
 
   flova::Device numeric(link, storage, clock, logger);
   auto integer = numeric.datastream<int64_t>("integer");
@@ -554,18 +534,19 @@ static void verifyCommandLedger() {
   assert(writes == saturated && failedLink.lastResult.kind == flova::MessageKind::Error);
 }
 
-static bool verifyLegacyCommandRecord() {
-  // The ledger must read records written by the pre-refactor Device.
-  struct LegacyRecord { uint32_t magic; bool active; uint64_t sentAt; flova::Message message; };
-  LegacyRecord record = {0x43524554UL, true, 42, flova::Message()};
+static bool verifyReorderedCommandRecord() {
+  // The local slot changed between builds. A retry must never reach another output.
+  struct SavedRecord { uint32_t magic; bool active; uint64_t sentAt; flova::Message message; char key[49]; };
+  SavedRecord record = {0x43524554UL, true, 42, flova::Message(), "relay"};
   record.message.kind = flova::MessageKind::Acknowledgement;
-  record.message.datastreamId = 1;
+  record.message.datastreamId = 2;
   record.message.messageId = 73;
   record.message.revision = 8;
   strcpy(record.message.commandId, "legacy-command");
   TestStorage storage; TestLink link; TestClock clock; TestLogger logger;
   flova::Device device(link, storage, clock, logger);
   device.datastream<bool>("relay").onWrite(writeRelay);
+  device.datastream<bool>("other").onWrite(writeRelay);
   if (!storage.write("cmd:0", &record, sizeof(record)) || !device.begin() ||
       !device.commandResultPending("legacy-command")) return false;
   flova::Message retry;
@@ -575,7 +556,7 @@ static bool verifyLegacyCommandRecord() {
   strcpy(retry.commandId, "legacy-command");
   const int before = writes;
   link.inject(retry);
-  if (writes != before || link.lastResult.messageId != 73) return false;
+  if (writes != before || link.lastResult.datastreamId != 1 || link.lastResult.messageId != 73) return false;
   link.acknowledge(73);
   return !device.commandResultsPending() && storage.read("cmd:0", &record, sizeof(record)) &&
          !record.active && record.sentAt == 42 && record.message.messageId == 73;
@@ -685,19 +666,40 @@ static void verifyBatchedDelivery() {
   assert(a.snapshot().dirty && !b.snapshot().dirty && c.snapshot().dirty);
   clock.now += 100; device.run(); assert(link.batches == 2 && link.accepted == 2);
   link.acknowledge(old); assert(a.snapshot().dirty && c.snapshot().dirty);
-  link.acknowledge(link.batchId); assert(!a.snapshot().dirty && !c.snapshot().dirty);
+  flova::Message reject;
+  reject.kind = flova::MessageKind::Rejection;
+  reject.messageId = link.batchId;
+  link.inject(reject);
+  assert(a.snapshot().dirty && c.snapshot().dirty);
+  for (unsigned i = 0; i < 2; ++i) {
+    device.run(); clock.now += 100; device.run();
+    assert(link.accepted == 1 && link.batchId != reject.messageId);
+    link.acknowledge(link.batchId);
+  }
+  assert(!a.snapshot().dirty && !c.snapshot().dirty);
 }
 
-static void verifyHistoryRebinding() {
+static void verifyLateSensor() {
+  TestStorage storage; TestLink link; TestClock clock; TestLogger logger;
+  flova::Device device(link, storage, clock, logger);
+  assert(device.begin() && device.ready());
+  auto sample = device.datastream<double>("temperature");
+  assert(sample.report(21.5).accepted());
+  assert(link.last.kind == flova::MessageKind::StateUpdate);
+  assert(link.declared == 1 && link.stateSends == 1);
+  assert(link.last.datastreamId == 1 && link.last.value.scalar.number == 21.5);
+}
+
+static void verifyHistoryRestart() {
   TestStorage storage; TestLink firstLink; TestClock clock; TestLogger logger;
   clock.utc = 100000;
   flova::Device first(firstLink, storage, clock, logger);
   auto sample = first.datastream<double>("sample"); sample.offline(flova::OfflinePolicy::StoreHistory);
   assert(first.begin()); firstLink.online = false; sample.report(1); sample.report(2);
-  AsyncBindingLink link; link.autoReady = false; link.pendingIds[0] = 1;
+  TestLink link;
   flova::Device restored(link, storage, clock, logger);
   restored.datastream<double>("sample").offline(flova::OfflinePolicy::StoreHistory);
-  assert(restored.begin()); link.pendingIds[0] = 1; link.ready = true;
+  assert(restored.begin());
   restored.run(); assert(link.stateSends == 1); link.acknowledge(link.last.messageId);
   restored.run(); assert(link.stateSends == 2 && restored.diagnostics().storageFailures == 0);
 }
@@ -1155,7 +1157,7 @@ int main(int argc, char** argv) {
   if (argc == 2 && strcmp(argv[1], "--admission-limits") == 0)
     return verifyGuardrailAdmissionLimits() ? 0 : 1;
   if (argc == 2 && strcmp(argv[1], "--legacy-command-record") == 0)
-    return verifyLegacyCommandRecord() ? 0 : 1;
+    return verifyReorderedCommandRecord() ? 0 : 1;
   verifyAutomaticGuardrailRecovery();
   verifyDatastreamGuardrail(false);
   verifyDatastreamGuardrail(true);
@@ -1169,7 +1171,8 @@ int main(int argc, char** argv) {
   verifyResultFlowControl();
   verifyBatchRetryIdentity();
   verifyBatchedDelivery();
-  verifyHistoryRebinding();
+  verifyLateSensor();
+  verifyHistoryRestart();
   writes = numericWrites = 0;
   verifyPersistencePolicies();
   verifyHistoryMaintenance();
@@ -1265,9 +1268,8 @@ int main(int argc, char** argv) {
   assert(restoredRelay.hasValue() && restoredRelay.value());
   assert(restoredRelay.snapshot().quality == flova::Quality::Good);
 
-  AsyncBindingLink delayedRestoreLink;
+  TestLink delayedRestoreLink;
   delayedRestoreLink.online = false;
-  delayedRestoreLink.autoReady = false;
   TestClock delayedRestoreClock;
   TestLogger delayedRestoreLogger;
   flova::Device delayedRestoreDevice(delayedRestoreLink, persistentStorage,
@@ -1289,7 +1291,6 @@ int main(int argc, char** argv) {
   assert(writes == writesBeforeDelayedRestore + 1);
   assert(delayedRelay.hasValue() && delayedRelay.value());
   assert(!delayedRestoreDevice.ready());
-  delayedRestoreLink.ready = true;
   delayedRestoreLink.online = true;
   delayedRestoreDevice.run();
   assert(writes == writesBeforeDelayedRestore + 1);
@@ -1331,10 +1332,9 @@ int main(int argc, char** argv) {
   setpoint.onWrite(writeSetpoint);
   counter.onWrite(writeCounter);
   relay.onWrite(writeRelay);
-  assert(!relay.bound());
   assert(temperature.report(31.5f).accepted() && link.sends == 0);
   assert(device.begin());
-  assert(relay.bound() && counter.bound());
+  assert(relay.valid() && counter.valid());
 
   device.setFactoryResetHandler(requestFactoryReset, nullptr);
   flova::Message resetCommand;
@@ -1377,12 +1377,8 @@ int main(int argc, char** argv) {
   flova::Device maximumDevice(maximumLink, maximumStorage, maximumClock, maximumLogger);
   char maximumKeys[FLOVA_MAX_ACTIVE_DATASTREAMS][8] = {};
   for (size_t i = 0; i < FLOVA_MAX_ACTIVE_DATASTREAMS; ++i) { snprintf(maximumKeys[i], sizeof(maximumKeys[i]), "d%u", static_cast<unsigned>(i)); maximumDevice.datastream<bool>(maximumKeys[i]); }
-  assert(maximumDevice.begin() && maximumLink.boundCount == FLOVA_MAX_ACTIVE_DATASTREAMS);
-  DatastreamId overLimitIds[FLOVA_MAX_ACTIVE_DATASTREAMS + 1] = {};
-  assert(!maximumLink.bindDatastreams(nullptr, FLOVA_MAX_ACTIVE_DATASTREAMS + 1, overLimitIds));
-  InvalidBindingLink invalidLink; flova::Device invalidDevice(invalidLink, maximumStorage, maximumClock, maximumLogger); invalidDevice.datastream<bool>("invalid"); assert(!invalidDevice.begin());
-  DuplicateBindingLink duplicateLink; flova::Device duplicateDevice(duplicateLink, maximumStorage, maximumClock, maximumLogger); duplicateDevice.datastream<bool>("duplicate"); duplicateDevice.datastream<bool>("duplicate-two"); assert(!duplicateDevice.begin());
-  AsyncBindingLink asyncLink; flova::Device asyncDevice(asyncLink, maximumStorage, maximumClock, maximumLogger); flova::Datastream<bool> asyncDatastream = asyncDevice.datastream<bool>("async"); asyncDatastream.onWrite(writeRelay); assert(asyncDevice.begin() && !asyncDevice.ready()); asyncDevice.run(); assert(asyncDevice.ready() && asyncDatastream.write(true).accepted());
+  assert(maximumDevice.begin() && maximumLink.declared == FLOVA_MAX_ACTIVE_DATASTREAMS);
+
 
   TestLink defaultHistoryLink; TestStorage defaultHistoryStorage;
   TestClock defaultHistoryClock; TestLogger defaultHistoryLogger;

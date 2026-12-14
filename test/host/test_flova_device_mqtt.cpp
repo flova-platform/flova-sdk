@@ -99,7 +99,7 @@ class Broker final : public FlovaArduinoPlatform {
   void sendFrame(uint8_t type, uint64_t id, const T& value, Encoder encode) {
     uint8_t frame[512] = {}; size_t length = 0;
     if (encode(frame + 12, 500, &value, &length) != 0 ||
-        !flova::link::encodeFrameHeader(frame, sizeof(frame), type, 0, id, length)) abort();
+        !flova::link::encodeFrameHeader(frame, sizeof(frame), type, id, length)) abort();
     length += 12;
     const size_t remaining = 2 + down.size() + 2 + 1 + length;
     incoming.push_back(0x32);
@@ -123,14 +123,10 @@ class Broker final : public FlovaArduinoPlatform {
 };
 
 static void tick(ArduinoDeviceLink& link) { for (unsigned i = 0; i < 32; ++i) link.loop(); }
-static unsigned commands, bindings;
+static unsigned commands;
 static void received(const FlovaLinkInboundMessage& message) {
   if (message.type == FlovaLinkMessageType::Command) ++commands;
-  if (message.type == FlovaLinkMessageType::DatastreamBound) {
-    assert(message.body.datastreamBound.count == 64);
-    for (size_t i = 0; i < 64; ++i) assert(message.body.datastreamBound.ids[i] == i + 1);
-    ++bindings;
-  }
+
 }
 static void authenticate(Broker& broker, ArduinoDeviceLink& link) {
   assert(link.configure("mqtts://mqtt.example:8883"));
@@ -427,60 +423,41 @@ int main(int argc, char** argv) {
     assert(encoded.log_event_event_message.len == strlen(event.message));
     assert(!memcmp(encoded.log_event_event_message.value, event.message, strlen(event.message)));
   }
-  for (uint32_t generation = 6; generation <= 8; ++generation) {
+  {
     Broker broker; ArduinoDeviceLink link(broker, entropy);
-    link.setConfigurationGeneration(7); link.setCallback(received); commands = 0;
-    authenticate(broker, link); assert(link.connected());
-    const uint8_t id[16] = {1}; struct command value = {};
-    value.command_generation = generation; value.command_id = {id, sizeof(id)};
-    value.command_compact_id = 1;
-    value.command_typed_value_fields_m.typed_value_fields_choice = typed_value_fields_r::typed_value_fields_value_bool_type_l_c;
-    value.command_typed_value_fields_m.typed_value_fields_value_bool_type_l_value_bool = true;
-    value.command_correlation_id.correlation_id_choice = correlation_id_r::correlation_id_empty_id_m_c;
-    value.command_correlation_id.correlation_id_empty_id_m = {id, 0};
-    broker.sendFrame(0x20, 42, value, cbor_encode_command); tick(link);
-    assert(commands == (generation == 7 ? 1U : 0U));
-    assert(link.connected() == (generation == 7));
-  }
-  for (unsigned failure = 0; failure < 5; ++failure) {
-    Broker broker; ArduinoDeviceLink link(broker, entropy);
-    char keys[64][49] = {}; const char* names[64] = {};
-    for (unsigned i = 0; i < 64; ++i) {
-      memset(keys[i], 'x', 48); keys[i][0] = 'A' + i / 26; keys[i][1] = 'a' + i % 26; names[i] = keys[i];
-    }
-    assert(link.setDatastreamKeys(names, 64));
-    link.setConfigurationGeneration(7); link.setCallback(received); bindings = 0;
+    link.streamKeys([](void*, size_t, char* key, size_t) { strcpy(key, "temp"); return true; }, nullptr);
+    link.schedulingDeclarations([](void*, size_t, uint16_t& local, flova::Scheduling& mode) {
+      local = 37; mode = flova::Scheduling::Disabled; return true;
+    }, nullptr, 1);
     authenticate(broker, link);
-    size_t offset = 0;
-    while (offset < 64) {
-      const auto frame = broker.lastFrame(9); struct datastream_bind request = {}; size_t consumed = 0;
-      assert(cbor_decode_datastream_bind(frame.payload, frame.payloadLength, &request, &consumed) == 0);
-      const size_t count = request.datastream_bind_binding_keys.datastream_binding_keys_tstr1_48_count;
-      assert(count == (64 - offset > 9 ? 9 : 64 - offset));
-      for (size_t i = 0; i < count; ++i) {
-        const auto& key = request.datastream_bind_binding_keys.datastream_binding_keys_tstr1_48[i];
-        assert(key.len == 48 && !memcmp(key.value, names[offset + i], 48));
-      }
-      if (offset && failure == 4) { nowMs += 15001; link.loop(); assert(broker.linkClosed()); break; }
-      struct datastream_bound reply = {};
-      reply.datastream_bound_bound_generation = offset && failure == 2 ? 8 : 7;
-      reply.datastream_bound_bound_ids.datastream_bound_ids_compact_id_m_count = count;
-      for (size_t i = 0; i < count; ++i) reply.datastream_bound_bound_ids.datastream_bound_ids_compact_id_m[i] = offset + i + 1;
-      if (offset && failure == 3) reply.datastream_bound_bound_ids.datastream_bound_ids_compact_id_m[0] = 1;
-      broker.sendFrame(10, frame.messageId + (offset && failure == 1 ? 1 : 0), reply, cbor_encode_datastream_bound);
-      tick(link);
-      if (offset && failure) { assert(broker.linkClosed()); break; }
-      offset += count;
-    }
-    assert(bindings == (failure ? 0U : 1U)); assert(link.connected() == !failure);
+    assert(link.connected());
+    FlovaLinkStateBatch batch = {};
+    batch.messageId = 77;
+    batch.count = 1;
+    batch.readings[0].datastreamId = 37;
+    batch.readings[0].value.kind = FlovaLinkValueKind::Int64;
+    batch.readings[0].value.data.integer = 24;
+    assert(link.publishState(batch));
+    tick(link);
+    const auto frame = broker.lastFrame(0x11);
+    struct state_readings decoded = {};
+    size_t consumed = 0;
+    assert(cbor_decode_state(frame.payload, frame.payloadLength, &decoded, &consumed) == 0);
+    assert(frame.messageId == 77 && consumed == frame.payloadLength);
+    const auto key = decoded.state_readings_state_reading_m[0].state_reading_reading_key;
+    assert(key.len == 4 && !memcmp(key.value, "temp", 4));
   }
   {
     Broker broker; ArduinoDeviceLink link(broker, entropy);
     link.setConfigurationGeneration(7); link.setCallback(received); commands = 0;
     authenticate(broker, link);
     const uint8_t id[16] = {1}; struct command value = {};
-    value.command_generation = 7; value.command_id = {id, sizeof(id)};
-    value.command_compact_id = 1;
+    value.command_id = {id, sizeof(id)};
+    value.command_key = {reinterpret_cast<const uint8_t*>("relay"), 5};
+    link.streamKeys([](void*, size_t, char* key, size_t) { strcpy(key, "relay"); return true; }, nullptr);
+    link.schedulingDeclarations([](void*, size_t, uint16_t& local, flova::Scheduling& mode) {
+      local = 1; mode = flova::Scheduling::Disabled; return true;
+    }, nullptr, 1);
     value.command_typed_value_fields_m.typed_value_fields_choice = typed_value_fields_r::typed_value_fields_value_bool_type_l_c;
     value.command_correlation_id.correlation_id_choice = correlation_id_r::correlation_id_empty_id_m_c;
     value.command_correlation_id.correlation_id_empty_id_m = {id, 0};

@@ -33,10 +33,6 @@ class LocalLink : public flova::Link {
   void poll() override {}
   void setReceiver(flova::MessageReceiver, void*) override {}
   uint32_t messageNonce() const override { return 1; }
-  bool bindDatastreams(const char* const*, size_t count, DatastreamId* ids) override {
-    for (size_t i = 0; i < count; ++i) ids[i] = i + 1;
-    return true;
-  }
 };
 class Logger : public flova::Logger { void log(const char*) override {} };
 CountingStorage storage;

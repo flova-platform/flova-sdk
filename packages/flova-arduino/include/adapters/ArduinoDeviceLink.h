@@ -45,9 +45,8 @@ class ArduinoDeviceLink final {
   // Two slots cover that burst without taking another transport-sized buffer.
   static const uint8_t kPendingFrameSlots = 2;
   static const size_t kUrlBytes = 193;
-  static const uint8_t kMaximumDatastreamBindings = FLOVA_MAX_ACTIVE_DATASTREAMS;
 
-  static_assert(kFrameBytes == 512, "Flova Link v1 frame budget changed");
+  static_assert(kFrameBytes == 512, "Flova Link v2 frame budget changed");
   static_assert(sizeof(struct config_record) <= 384,
                 "generated CONFIG_RECORD decode workspace exceeded its budget");
 
@@ -67,36 +66,9 @@ class ArduinoDeviceLink final {
     return url && strnlen(url, kUrlBytes) < kUrlBytes && parseUrl(url);
   }
 
-  bool setDatastreamKeys(const char* const* keys, uint8_t count) {
-    if (count > kMaximumDatastreamBindings || (count && !keys)) return false;
-    for (uint8_t i = 0; i < count; ++i) {
-      if (!keys[i] || !*keys[i] || strlen(keys[i]) > FLOVA_MAX_DATASTREAM_KEY_LENGTH) return false;
-      for (uint8_t prior = 0; prior < i; ++prior)
-        if (strcmp(keys[prior], keys[i]) == 0) return false;
-      bindingKeys_[i] = keys[i];
-    }
-    bindingKeyReader_ = nullptr;
-    bindingKeyContext_ = nullptr;
-    bindingCount_ = count;
-    bindingPending_ = false;
-    bindingOffset_ = bindingBatchCount_ = 0;
-    return true;
-  }
-
-  bool setDatastreamKeyReader(flova::DatastreamKeyReader reader, void* context,
-                              uint8_t count) {
-    if (count > kMaximumDatastreamBindings || (count && !reader)) return false;
-    bindingKeyReader_ = reader;
-    bindingKeyContext_ = context;
-    bindingCount_ = count;
-    bindingPending_ = false;
-    bindingOffset_ = bindingBatchCount_ = 0;
-    return true;
-  }
-
-  void clearDatastreamBindings() {
-    setDatastreamKeys(nullptr, 0);
-    memset(bindingKeys_, 0, sizeof(bindingKeys_));
+  void streamKeys(flova::DatastreamKeyReader reader, void* context) {
+    keyReader_ = reader;
+    keyContext_ = context;
   }
 
   bool decodeStoredConfigurationUnit(const uint8_t* payload, size_t length,
@@ -214,13 +186,13 @@ class ArduinoDeviceLink final {
 
   bool connected() {
     return active_ && mqtt_ && mqtt_->ready() &&
-           (bootstrap_ || (authenticated_ && !bindingPending_));
+           (bootstrap_ || (authenticated_));
   }
 
   bool tlsOpening() const { return connecting_ && transportOpening_; }
 
   bool connectionInProgress() const {
-    return connecting_ || (active_ && (!authenticated_ || bindingPending_));
+    return connecting_ || (active_ && (!authenticated_));
   }
 
   const uint8_t* deviceUuid() const { return identityValid_ ? deviceId_ : nullptr; }
@@ -285,31 +257,34 @@ class ArduinoDeviceLink final {
   }
 
 
-  bool publishState(const FlovaLinkStateBatch& message) {
+  bool publishState(const FlovaLinkStateBatch& message, bool* tooLarge = nullptr) {
     if (!connected() || !message.count || message.count > FLOVA_LINK_MAX_STATE_READINGS) return false;
-    struct state value = {};
-    value.state_generation = message.configurationGeneration;
-    value.state_values.state_readings_state_reading_m_count = message.count;
+    struct state_readings value = {};
+    auto& keys = workspace_->stateKeys_;
+    value.state_readings_state_reading_m_count = message.count;
     for (uint8_t i = 0; i < message.count; ++i) {
-      struct state_reading& reading = value.state_values.state_readings_state_reading_m[i];
-      reading.state_reading_reading_compact_id = message.readings[i].datastreamId;
+      struct state_reading& reading = value.state_readings_state_reading_m[i];
+      if (!streamKey(message.readings[i].datastreamId, reading.state_reading_reading_key, keys[i])) return false;
       reading.state_reading_reading_revision = message.readings[i].revision;
       if (!fillTypedValue(reading.state_reading_typed_value_fields_m, message.readings[i].value)) return false;
     }
-    return sendEncoded(0x11, message.messageId, value, cbor_encode_state);
+    SendFailure failure;
+    const bool sent = sendEncoded(0x11, message.messageId, value, cbor_encode_state, &failure);
+    if (tooLarge) *tooLarge = failure == SendFailure::CborSchema;
+    return sent;
   }
 
   bool publishCommandResult(const FlovaLinkCommandResult& message) {
     if (!connected()) return false;
     struct command_result_r value = {};
+    Key key;
     const bool ok = message.status == FlovaLinkResultStatus::Ok ||
                     message.status == FlovaLinkResultStatus::Duplicate;
     if (ok) {
       value.command_result_choice = command_result_r::command_result_ok_m_c;
       struct command_result_ok& result = value.command_result_ok_m;
-      result.command_result_ok_result_ok_generation = configurationGeneration_;
       if (!setId(result.command_result_ok_result_ok_command_id, message.commandId)) return false;
-      result.command_result_ok_result_ok_compact_id = message.datastreamId;
+      if (!streamKey(message.datastreamId, result.command_result_ok_result_ok_key, key)) return false;
       result.command_result_ok_result_ok_status = message.duplicate ? 2 : 0;
       result.command_result_ok_result_ok_version = message.desiredVersion;
       if (!fillTypedValue(result.command_result_ok_typed_value_fields_m, message.value) ||
@@ -317,12 +292,14 @@ class ArduinoDeviceLink final {
     } else {
       value.command_result_choice = command_result_r::command_result_error_m_c;
       struct command_result_error& result = value.command_result_error_m;
-      result.command_result_error_result_error_generation = configurationGeneration_;
       if (!setId(result.command_result_error_result_error_command_id, message.commandId) ||
           !setText(result.command_result_error_result_error_code, message.errorCode, sizeof(message.errorCode)) ||
           !setText(result.command_result_error_result_error_message, message.errorCode, sizeof(message.errorCode)) ||
           !fillCorrelation(result.command_result_error_result_error_correlation_id, message.correlationId)) return false;
-      result.command_result_error_result_error_compact_id = message.datastreamId;
+      auto& target = result.command_result_error_result_error_key;
+      if (message.datastreamId) {
+        if (!streamKey(message.datastreamId, target, key)) return false;
+      } else if (!setText(target, message.unresolvedKey, sizeof(message.unresolvedKey))) return false;
       result.command_result_error_result_error_status =
           message.status == FlovaLinkResultStatus::Rejected ? 4 : 3;
       result.command_result_error_result_error_version = message.desiredVersion;
@@ -338,7 +315,8 @@ class ArduinoDeviceLink final {
     if (!connected() || !configurationGeneration_) return false;
     struct guardrail_report report = {};
     report.guardrail_report_guardrail_generation = configurationGeneration_;
-    report.guardrail_report_guardrail_stream = id;
+    Key key;
+    if (!streamKey(id, report.guardrail_report_guardrail_stream, key)) return false;
     report.guardrail_report_guardrail_status = status;
     report.guardrail_report_guardrail_latch = latch;
     report.guardrail_report_guardrail_incident_l_present = incident != 0;
@@ -536,11 +514,11 @@ class ArduinoDeviceLink final {
       if (bootstrap_) return disconnect();
       return failConnection("mqtt_runtime_failed");
     }
-    if (active_ && authenticated_ && !bindingPending_ && lifecycleProbePending_ && !mqtt_->busy()) {
+    if (active_ && authenticated_ && lifecycleProbePending_ && !mqtt_->busy()) {
       const uint8_t empty = 0;
       if (sendEncoded(0x04, UINT64_MAX, empty, encodeLifecycleProbe)) lifecycleProbePending_ = false;
     }
-    if (active_ && authenticated_ && !bindingPending_ && !mqtt_->busy()) {
+    if (active_ && authenticated_ && !mqtt_->busy()) {
       const uint8_t empty = 0;
       if (schedulingProbePending_) {
         if (sendEncoded(0x04, UINT64_MAX - 1, empty, encodeLifecycleProbe)) schedulingProbePending_ = false;
@@ -553,13 +531,6 @@ class ArduinoDeviceLink final {
           schedulingSentAt_ = millis();
           schedulingSent_ = true;
         }
-      }
-    }
-    if (active_ && bindingPending_) {
-      if (bindingBatchCount_) {
-        if (millis() - responseStartedAt_ >= 15000UL) return failConnection("link_binding_timeout");
-      } else if (!mqtt_->busy()) {
-        if (!sendDatastreamBinding()) { disconnect(); return; }
       }
     }
     for (uint8_t i = 0; i < kPendingFrameSlots && active_; ++i) {
@@ -632,8 +603,6 @@ class ArduinoDeviceLink final {
     connecting_ = false;
     transportOpening_ = false;
     authenticated_ = false;
-    bindingPending_ = false;
-    bindingOffset_ = bindingBatchCount_ = 0;
     bootstrap_ = false;
     pendingFrameCount_ = 0;
     pendingFrameHead_ = 0;
@@ -671,21 +640,15 @@ class ArduinoDeviceLink final {
   }
 
   // The embedded memory budget uses 32-bit pointers; host codec records are larger.
-  static_assert(sizeof(uintptr_t) > 4 || sizeof(datastream_bind) <= sizeof(FlovaLinkInboundMessage), "Binding encode must fit the existing inbound slot");
-  static_assert(sizeof(uintptr_t) > 4 || sizeof(datastream_bound) <= sizeof(FlovaLinkInboundMessage), "Binding decode must fit the existing inbound slot");
   static_assert(sizeof(scheduling_declarations) <= kPayloadBytes,
                 "Scheduling declarations must fit the shared bounded codec workspace");
   struct Workspace {
     uint8_t tx_[kTransmitWorkspaceBytes] = {};
     uint8_t pendingFrames_[kPendingFrameSlots][kFrameBytes] = {};
-    union {
-      FlovaLinkInboundMessage inbound_ = {};
-      struct datastream_bind bindingEncodeWorkspace_;
-      struct datastream_bound bindingDecodeWorkspace_;
-    };
+    FlovaLinkInboundMessage inbound_ = {};
     union {
       struct config_record configurationDecodeWorkspace_ = {};
-      char bindingNames_[9][FLOVA_MAX_DATASTREAM_KEY_LENGTH + 1];
+      char stateKeys_[FLOVA_LINK_MAX_STATE_READINGS][FLOVA_MAX_DATASTREAM_KEY_LENGTH + 1];
       struct scheduling_declarations schedulingWorkspace_;
     };
   };
@@ -797,7 +760,7 @@ class ArduinoDeviceLink final {
     if (!flova::link::validateCanonicalCbor(frame + flova::link::kHeaderBytes,
                                             payloadLength))
       return setSendFailure(failure, SendFailure::CborCanonical);
-    if (!flova::link::encodeFrameHeader(frame, kFrameBytes, type, 0, messageId,
+    if (!flova::link::encodeFrameHeader(frame, kFrameBytes, type, messageId,
                                         payloadLength))
       return setSendFailure(failure, SendFailure::FrameHeader);
 #if FLOVA_LINK_PERFORMANCE_LOGGING && FLOVA_LOGGING_ENABLED && FLOVA_LOG_LEVEL >= FLOVA_LOG_LEVEL_TRACE
@@ -827,41 +790,53 @@ class ArduinoDeviceLink final {
     return sendEncoded(0x01, 0, value, cbor_encode_auth, failure);
   }
 
-  bool sendDatastreamBinding() {
-    // Nine maximum-length (48-byte UTF-8) keys plus CBOR metadata fit in
-    // the 500-byte payload. Only one request may be outstanding.
-    const uint8_t remaining = bindingCount_ - bindingOffset_;
-    bindingBatchCount_ = remaining > 9 ? 9 : remaining;
-    if (!bindingBatchCount_) return false;
-    // Sent before frame dispatch, so the inbound callback slot is idle.
-    auto& value = workspace_->bindingEncodeWorkspace_;
-    value = {};
-    value.datastream_bind_binding_generation = configurationGeneration_;
-    value.datastream_bind_binding_keys.datastream_binding_keys_tstr1_48_count = bindingBatchCount_;
-    for (uint8_t i = 0; i < bindingBatchCount_; ++i) {
-      const char* key = bindingKeys_[bindingOffset_ + i];
-      if (bindingKeyReader_) {
-        if (!bindingKeyReader_(bindingKeyContext_, bindingOffset_ + i,
-                              workspace_->bindingNames_[i], sizeof(workspace_->bindingNames_[i]))) return false;
-        key = workspace_->bindingNames_[i];
-      }
-      const size_t length = strlen(key);
-      if (!length || length > FLOVA_MAX_DATASTREAM_KEY_LENGTH) return false;
-      value.datastream_bind_binding_keys.datastream_binding_keys_tstr1_48[i].value =
-          reinterpret_cast<const uint8_t*>(key);
-      value.datastream_bind_binding_keys.datastream_binding_keys_tstr1_48[i].len = length;
+  using Key = char[FLOVA_MAX_DATASTREAM_KEY_LENGTH + 1];
+
+  bool streamKey(DatastreamId id, zcbor_string& out, Key& key) {
+    if (id == FLOVA_FACTORY_RESET_DATASTREAM_ID) {
+      return setText(out, "__flova.factory_reset", sizeof("__flova.factory_reset"));
     }
-    responseStartedAt_ = millis();
-    return sendEncoded(0x09, ++bindingRequestId_, value, cbor_encode_datastream_bind);
+    if (!keyReader_ || !schedulingReader_) return false;
+    for (size_t slot = 0; slot < schedulingCount_; ++slot) {
+      DatastreamId current;
+      flova::Scheduling mode;
+      if (!schedulingReader_(schedulingContext_, slot, current, mode)) return false;
+      if (id == current)
+        return keyReader_(keyContext_, slot, key, sizeof(key)) && setText(out, key, sizeof(key));
+    }
+    return false;
+  }
+
+  DatastreamId localStream(const zcbor_string& name) {
+    if (!keyReader_ || !schedulingReader_) return 0;
+    Key key;
+    for (size_t slot = 0; slot < schedulingCount_; ++slot) {
+      if (!keyReader_(keyContext_, slot, key, sizeof(key))) return 0;
+      if (strlen(key) != name.len || memcmp(key, name.value, name.len)) continue;
+      DatastreamId id;
+      flova::Scheduling mode;
+      return schedulingReader_(schedulingContext_, slot, id, mode) ? id : 0;
+    }
+    return 0;
+  }
+
+  bool hasSchedules() const {
+    for (size_t i = 0; schedulingReader_ && i < schedulingCount_; ++i) {
+      uint16_t id;
+      flova::Scheduling mode;
+      if (schedulingReader_(schedulingContext_, i, id, mode) &&
+          mode != flova::Scheduling::Disabled) return true;
+    }
+    return false;
   }
 
   bool sendSchedulingDeclarations() {
-    if (!schedulingReader_ || schedulingCount_ > 64 || !ensureWorkspace()) return false;
+    if (!keyReader_ || !schedulingReader_ || schedulingCount_ > 64 || !ensureWorkspace()) return false;
+    Key keys[8];
     auto& value = workspace_->schedulingWorkspace_;
     memset(&value, 0, sizeof(value));
-    value.scheduling_declarations_scheduling_generation = configurationGeneration_;
     const size_t remaining = schedulingCount_ - schedulingOffset_;
-    const size_t count = remaining > 16 ? 16 : remaining;
+    const size_t count = remaining > 8 ? 8 : remaining;
     value.scheduling_declarations_scheduling_offset = schedulingOffset_;
     value.scheduling_declarations_scheduling_total = schedulingCount_;
     value.scheduling_declarations_scheduling_streams_scheduling_stream_m_count = count;
@@ -869,13 +844,15 @@ class ArduinoDeviceLink final {
       uint16_t id = 0;
       flova::Scheduling mode = flova::Scheduling::Disabled;
       if (!schedulingReader_(schedulingContext_, schedulingOffset_ + i, id, mode)) return false;
-      value.scheduling_declarations_scheduling_streams_scheduling_stream_m[i].scheduling_stream_scheduling_id = id;
+      auto& stream = value.scheduling_declarations_scheduling_streams_scheduling_stream_m[i];
+      if (!keyReader_(keyContext_, schedulingOffset_ + i, keys[i], sizeof(keys[i])) ||
+          !setText(stream.scheduling_stream_scheduling_key, keys[i], sizeof(keys[i]))) return false;
       value.scheduling_declarations_scheduling_streams_scheduling_stream_m[i].scheduling_stream_scheduling_mode = static_cast<uint8_t>(mode);
     }
     return sendEncoded(0x2f, schedulingReportId(), value, cbor_encode_scheduling_declarations);
   }
   uint64_t schedulingReportId() const {
-    return UINT64_MAX - 2 - static_cast<uint64_t>(configurationGeneration_) * 5 - schedulingOffset_ / 16;
+    return UINT64_MAX - 3 - schedulingCount_ * 8 - schedulingOffset_ / 8;
   }
 
   bool sendBootstrapAuthentication(SendFailure* failure = nullptr) {
@@ -992,19 +969,16 @@ class ArduinoDeviceLink final {
         lifecycleSupported_ = false;
         lifecycleProbePending_ = true;
         schedulingSupported_ = false;
-        schedulingProbePending_ = true;
-        settingsDeltaProbePending_ = true;
+        schedulingProbePending_ = hasSchedules();
+        settingsDeltaProbePending_ = FLOVA_PARAMETER_CAPACITY != 0;
         schedulingDirty_ = true;
         schedulingSent_ = false;
         schedulingOffset_ = 0;
-        bindingPending_ = bindingCount_ != 0;
-        bindingOffset_ = bindingBatchCount_ = 0;
       } else {
         failConnection("auth_ok_decode_failed");
       }
       return;
     }
-    if (frame.messageType == 0x0a && authenticated_) return handleDatastreamBound(frame);
     if (frame.messageType == 0x03) {
       if (!bootstrap_) setConnectionError("link_auth_rejected");
       connectionAttemptFailed_ = true;
@@ -1055,11 +1029,12 @@ class ArduinoDeviceLink final {
       schedulingSupported_ = frame.payloadLength == 1 && frame.payload[0] == 0x80;
       return;
     }
+    if (frame.messageType == 0x30) return handleReset(frame);
     if (frame.messageType == 0x20) return handleCommand(frame);
     if (frame.messageType == 0x21) {
       if (schedulingSent_ && frame.messageId == schedulingReportId()) {
         const size_t remaining = schedulingCount_ - schedulingOffset_;
-        schedulingOffset_ += remaining > 16 ? 16 : remaining;
+        schedulingOffset_ += remaining > 8 ? 8 : remaining;
         schedulingDirty_ = schedulingOffset_ < schedulingCount_;
         schedulingSent_ = false;
         return;
@@ -1111,16 +1086,34 @@ class ArduinoDeviceLink final {
                                         workspace_->tx_, kPayloadBytes) == flova::link::CborResult::Complete;
   }
 
+  void handleReset(const flova::link::FrameView& frame) {
+    struct factory_reset reset = {};
+    if (!decode(frame, reset, cbor_decode_factory_reset, cbor_encode_factory_reset) ||
+        !reset.factory_reset_reset_expires) return disconnect();
+    workspace_->inbound_ = FlovaLinkInboundMessage();
+    auto& inbound = workspace_->inbound_;
+    inbound.type = FlovaLinkMessageType::Command;
+    inbound.messageId = frame.messageId;
+    auto& command = inbound.body.command;
+    command.datastreamId = FLOVA_FACTORY_RESET_DATASTREAM_ID;
+    command.expiresAtUtcMs = reset.factory_reset_reset_expires;
+    command.value.kind = FlovaLinkValueKind::Bool;
+    command.value.data.boolean = true;
+    copyId(command.commandId, reset.factory_reset_reset_id);
+    if (!readCorrelation(command.correlationId, reset.factory_reset_reset_correlation))
+      return disconnect();
+    pendingCallback_ = true;
+  }
+
   void handleCommand(const flova::link::FrameView& frame) {
     struct command value = {};
     if (!decode(frame, value, cbor_decode_command, cbor_encode_command) ||
-        value.command_id.len != sizeof(deviceId_) ||
-        value.command_generation != configurationGeneration_) return disconnect();
+        value.command_id.len != sizeof(deviceId_)) return disconnect();
     workspace_->inbound_ = FlovaLinkInboundMessage();
     workspace_->inbound_.type = FlovaLinkMessageType::Command;
     workspace_->inbound_.messageId = frame.messageId;
-    workspace_->inbound_.body.command.configurationGeneration = static_cast<uint32_t>(value.command_generation);
-    workspace_->inbound_.body.command.datastreamId = static_cast<DatastreamId>(value.command_compact_id);
+    workspace_->inbound_.body.command.datastreamId = localStream(value.command_key);
+    if (memchr(value.command_key.value, 0, value.command_key.len)) return disconnect();
     workspace_->inbound_.body.command.desiredVersion = static_cast<uint32_t>(value.command_desired_version);
     workspace_->inbound_.body.command.expiresAtUtcMs = value.command_expires_at_utc_ms;
 #if FLOVA_OFFLINE_GUARDRAIL_CAPACITY
@@ -1130,38 +1123,12 @@ class ArduinoDeviceLink final {
     if (value.command_guardrail_latch_present) return disconnect();
 #endif
     copyId(workspace_->inbound_.body.command.commandId, value.command_id);
-    if (!readCorrelation(workspace_->inbound_.body.command.correlationId, value.command_correlation_id) ||
-        !readTypedValue(workspace_->inbound_.body.command.value, value.command_typed_value_fields_m)) return disconnect();
-    pendingCallback_ = true;
-  }
-
-  void handleDatastreamBound(const flova::link::FrameView& frame) {
-    // Binding decode borrows the inbound slot, then copies ids before creating the callback.
-    auto& value = workspace_->bindingDecodeWorkspace_;
-    value = {};
-    if (!bindingPending_ || !bindingBatchCount_ || frame.messageId != bindingRequestId_ ||
-        !decode(frame, value, cbor_decode_datastream_bound, cbor_encode_datastream_bound) ||
-        value.datastream_bound_bound_ids.datastream_bound_ids_compact_id_m_count != bindingBatchCount_ ||
-        value.datastream_bound_bound_generation != configurationGeneration_)
-      return disconnect();
-    for (uint8_t i = 0; i < bindingBatchCount_; ++i) {
-      const DatastreamId id = static_cast<DatastreamId>(
-          value.datastream_bound_bound_ids.datastream_bound_ids_compact_id_m[i]);
-      if (!flovaValidDatastreamId(id)) return disconnect();
-      for (uint8_t prior = 0; prior < bindingOffset_ + i; ++prior)
-        if (bindingIds_[prior] == id) return disconnect();
-      bindingIds_[bindingOffset_ + i] = id;
-    }
-    bindingOffset_ += bindingBatchCount_;
-    bindingBatchCount_ = 0;
-    if (bindingOffset_ != bindingCount_) return;
-    workspace_->inbound_ = FlovaLinkInboundMessage();
-    workspace_->inbound_.type = FlovaLinkMessageType::DatastreamBound;
-    workspace_->inbound_.messageId = frame.messageId;
-    workspace_->inbound_.body.datastreamBound.generation = configurationGeneration_;
-    workspace_->inbound_.body.datastreamBound.count = bindingCount_;
-    memcpy(workspace_->inbound_.body.datastreamBound.ids, bindingIds_, bindingCount_ * sizeof(DatastreamId));
-    bindingPending_ = false;
+    auto& command = workspace_->inbound_.body.command;
+    if (!readCorrelation(command.correlationId, value.command_correlation_id)) return disconnect();
+    if (!command.datastreamId) {
+      if (!copyTextBounded(command.unresolvedKey, sizeof(command.unresolvedKey), value.command_key))
+        return disconnect();
+    } else if (!readTypedValue(command.value, value.command_typed_value_fields_m)) return disconnect();
     pendingCallback_ = true;
   }
 
@@ -1691,14 +1658,7 @@ class ArduinoDeviceLink final {
   bool settingsDeltaProbePending_ = false;
   bool schedulingDirty_ = true, schedulingSent_ = false;
   uint32_t schedulingSentAt_ = 0;
-  const char* bindingKeys_[kMaximumDatastreamBindings] = {};
-  uint8_t bindingCount_ = 0;
-  bool bindingPending_ = false;
-  uint8_t bindingOffset_ = 0;
-  uint8_t bindingBatchCount_ = 0;
-  uint32_t responseStartedAt_ = 0;  // Opening, authentication and binding are sequential.
-  uint64_t bindingRequestId_ = 0;
-  DatastreamId bindingIds_[kMaximumDatastreamBindings] = {};
+  uint32_t responseStartedAt_ = 0;
   uint32_t configurationGeneration_ = 0;
 #if FLOVA_OFFLINE_GUARDRAIL_CAPACITY
   bool durableGuardrails_ = false;
@@ -1720,7 +1680,7 @@ class ArduinoDeviceLink final {
   uint8_t pendingFrameTail_ = 0;
   uint8_t pendingFrameCount_ = 0;
   bool pendingCallback_ = false;
-  flova::DatastreamKeyReader bindingKeyReader_ = nullptr;
-  void* bindingKeyContext_ = nullptr;
+  flova::DatastreamKeyReader keyReader_ = nullptr;
+  void* keyContext_ = nullptr;
 
 };
