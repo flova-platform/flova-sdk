@@ -229,5 +229,5 @@ jobs:
           else
             cp "$RUNNER_TEMP/flova-sdk-artifact/FlovaSDK.tar.gz" "$RUNNER_TEMP/FlovaSDK-$SDK_VERSION.tar.gz"
             gh release create "$SDK_RELEASE_TAG" "$RUNNER_TEMP/FlovaSDK-$SDK_VERSION.tar.gz" --verify-tag \
-              --title "FlovaSDK $SDK_VERSION" --notes-file packages/flova-sdk-release/RELEASE_NOTES.md
+              --title "FlovaSDK $SDK_VERSION" --notes 'Documentation: https://docs.flova-cloud.xyz/'
           fi

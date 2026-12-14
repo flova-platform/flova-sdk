@@ -334,7 +334,7 @@ def main(argv=None):
             except Exception:
                 report["restoration"] = "failed"
                 report["status"] = "failed"
-                print(f"RESTORATION FAILED. Keep {output / 'original-flash.bin'}; see README recovery command.",
+                print(f"RESTORATION FAILED. Keep {output / 'original-flash.bin'} for manual recovery.",
                       file=sys.stderr)
             finally:
                 for number, handler in old_signals.items():

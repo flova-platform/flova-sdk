@@ -25,7 +25,7 @@ if [ -z "$properties_version" ] || [ "$properties_version" != "$manifest_version
 fi
 
 cp "$release_dir/library.properties" "$release_dir/library.json" "$output_dir/"
-cp "$release_dir/README.md" "$output_dir/"
+printf '%s\n' '# FlovaSDK' '' '[Documentation](https://docs.flova-cloud.xyz/)' > "$output_dir/README.md"
 cp "$release_dir/src/FlovaSDK.h" "$output_dir/src/"
 cp -R "$release_dir/examples/." "$output_dir/examples/"
 cp "$release_dir/extras/platformio/esp32/platformio.ini" "$output_dir/extras/platformio/esp32/"
