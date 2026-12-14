@@ -17,7 +17,6 @@
     <tr>
       <td colspan="2" align="center">
         <p>
-          <a href="README_FA.md">فارسی</a> ·
           <a href="https://docs.flova-cloud.xyz/en/docs/sdk/overview">Documentation</a> ·
           <a href="https://docs.flova-cloud.xyz/en/docs/sdk/first-sketch/">Tutorial</a> ·
           <a href="https://docs.flova-cloud.xyz/en/docs/sdk/install">Installation</a> ·
