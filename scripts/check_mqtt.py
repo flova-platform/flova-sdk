@@ -37,12 +37,12 @@ def main():
             "test/flova_engine_web/controllers/mqtt_webhook_controller_test.exs",
             "test/flova_engine_web/controllers/device_link_controller_test.exs",
         ]]),
-        ("Console types", SDK.parent / "flova-console", [["npx", "--no-install", "tsc", "--noEmit"]]),
-        ("PWA", SDK.parent / "flova-studio", [
-            ["npm", "run", "typecheck", "-w", "@flova/app"],
-            ["npx", "--no-install", "vitest", "run",
-             "apps/app/src/provisioning/mqttEndpoint.test.ts",
-             "apps/app/src/provisioning/deviceProvisioningClient.test.ts"],
+        ("Console types", SDK.parent / "flova-console", [["bun", "run", "tsc", "--noEmit"]]),
+        ("PWA", SDK.parent / "flova-app", [
+            ["bun", "run", "typecheck"],
+            ["bun", "run", "vitest", "run",
+             "src/provisioning/mqttEndpoint.test.ts",
+             "src/provisioning/deviceProvisioningClient.test.ts"],
         ]),
     ]
     started = time.monotonic()
