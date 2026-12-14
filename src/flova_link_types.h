@@ -92,14 +92,16 @@ struct bootstrap_committed {
 	uint64_t bootstrap_committed_committed_server_utc_ms;
 };
 
-struct datastream_binding_keys {
-	struct zcbor_string datastream_binding_keys_tstr1_48[64];
-	size_t datastream_binding_keys_tstr1_48_count;
+struct scheduling_stream {
+	struct zcbor_string scheduling_stream_scheduling_key;
+	uint64_t scheduling_stream_scheduling_mode;
 };
 
-struct datastream_bind {
-	uint64_t datastream_bind_binding_generation;
-	struct datastream_binding_keys datastream_bind_binding_keys;
+struct scheduling_declarations {
+	uint64_t scheduling_declarations_scheduling_offset;
+	uint64_t scheduling_declarations_scheduling_total;
+	struct scheduling_stream scheduling_declarations_scheduling_streams_scheduling_stream_m[8];
+	size_t scheduling_declarations_scheduling_streams_scheduling_stream_m_count;
 };
 
 struct config_reported {
@@ -132,7 +134,7 @@ struct guardrail_report_guardrail_incident_l {
 
 struct guardrail_report {
 	uint64_t guardrail_report_guardrail_generation;
-	uint64_t guardrail_report_guardrail_stream;
+	struct zcbor_string guardrail_report_guardrail_stream;
 	uint64_t guardrail_report_guardrail_status;
 	uint64_t guardrail_report_guardrail_latch;
 	struct guardrail_report_guardrail_incident_l guardrail_report_guardrail_incident_l;
@@ -178,15 +180,20 @@ struct correlation_id_r {
 };
 
 struct command {
-	uint64_t command_generation;
 	struct zcbor_string command_id;
-	uint64_t command_compact_id;
+	struct zcbor_string command_key;
 	struct typed_value_fields_r command_typed_value_fields_m;
 	uint64_t command_desired_version;
 	uint64_t command_expires_at_utc_ms;
 	struct correlation_id_r command_correlation_id;
 	uint64_t command_guardrail_latch;
 	bool command_guardrail_latch_present;
+};
+
+struct factory_reset {
+	struct zcbor_string factory_reset_reset_id;
+	uint64_t factory_reset_reset_expires;
+	struct correlation_id_r factory_reset_reset_correlation;
 };
 
 struct config_desired {
@@ -229,29 +236,6 @@ struct bootstrap_auth {
 	struct zcbor_string bootstrap_auth_hardware_id;
 	struct zcbor_string bootstrap_auth_firmware_target;
 	struct capabilities bootstrap_auth_bootstrap_capabilities;
-};
-
-struct datastream_bound_ids {
-	uint64_t datastream_bound_ids_compact_id_m[64];
-	size_t datastream_bound_ids_compact_id_m_count;
-};
-
-struct datastream_bound {
-	uint64_t datastream_bound_bound_generation;
-	struct datastream_bound_ids datastream_bound_bound_ids;
-};
-
-struct scheduling_stream {
-	uint64_t scheduling_stream_scheduling_id;
-	uint64_t scheduling_stream_scheduling_mode;
-};
-
-struct scheduling_declarations {
-	uint64_t scheduling_declarations_scheduling_generation;
-	uint64_t scheduling_declarations_scheduling_offset;
-	uint64_t scheduling_declarations_scheduling_total;
-	struct scheduling_stream scheduling_declarations_scheduling_streams_scheduling_stream_m[16];
-	size_t scheduling_declarations_scheduling_streams_scheduling_stream_m_count;
 };
 
 struct ota_profile_ota_boot_state {
@@ -301,9 +285,8 @@ struct heartbeat {
 };
 
 struct command_result_ok {
-	uint64_t command_result_ok_result_ok_generation;
 	struct zcbor_string command_result_ok_result_ok_command_id;
-	uint64_t command_result_ok_result_ok_compact_id;
+	struct zcbor_string command_result_ok_result_ok_key;
 	uint64_t command_result_ok_result_ok_status;
 	struct typed_value_fields_r command_result_ok_typed_value_fields_m;
 	uint64_t command_result_ok_result_ok_version;
@@ -311,9 +294,8 @@ struct command_result_ok {
 };
 
 struct command_result_error {
-	uint64_t command_result_error_result_error_generation;
 	struct zcbor_string command_result_error_result_error_command_id;
-	uint64_t command_result_error_result_error_compact_id;
+	struct zcbor_string command_result_error_result_error_key;
 	uint64_t command_result_error_result_error_status;
 	struct zcbor_string command_result_error_result_error_code;
 	struct zcbor_string command_result_error_result_error_message;
@@ -356,7 +338,7 @@ struct config_begin {
 };
 
 struct state_reading {
-	uint64_t state_reading_reading_compact_id;
+	struct zcbor_string state_reading_reading_key;
 	struct typed_value_fields_r state_reading_typed_value_fields_m;
 	uint64_t state_reading_reading_revision;
 };
@@ -364,11 +346,6 @@ struct state_reading {
 struct state_readings {
 	struct state_reading state_readings_state_reading_m[4];
 	size_t state_readings_state_reading_m_count;
-};
-
-struct state {
-	uint64_t state_generation;
-	struct state_readings state_values;
 };
 
 struct datastream_record_datastream_minimum {

@@ -27,8 +27,7 @@
 
 static bool encode_repeated_ota_desired_ota_target(zcbor_state_t *state, const struct ota_desired_ota_target *input);
 static bool encode_repeated_ota_desired_ota_release_id(zcbor_state_t *state, const struct ota_desired_ota_release_id *input);
-static bool encode_repeated_datastream_binding_keys_tstr1_48(zcbor_state_t *state, const struct zcbor_string *input);
-static bool encode_datastream_binding_keys(zcbor_state_t *state, const struct datastream_binding_keys *input);
+static bool encode_scheduling_stream(zcbor_state_t *state, const struct scheduling_stream *input);
 static bool encode_repeated_guardrail_report_guardrail_incident_l(zcbor_state_t *state, const struct guardrail_report_guardrail_incident_l *input);
 static bool encode_typed_value_fields(zcbor_state_t *state, const struct typed_value_fields_r *input);
 static bool encode_correlation_id(zcbor_state_t *state, const struct correlation_id_r *input);
@@ -36,9 +35,6 @@ static bool encode_repeated_command_guardrail_latch(zcbor_state_t *state, const 
 static bool encode_repeated_capabilities_pin_references(zcbor_state_t *state, const struct capabilities_pin_references *input);
 static bool encode_repeated_capabilities_offline_guardrail_slots(zcbor_state_t *state, const struct capabilities_offline_guardrail_slots *input);
 static bool encode_capabilities(zcbor_state_t *state, const struct capabilities *input);
-static bool encode_repeated_datastream_bound_ids_compact_id_m(zcbor_state_t *state, const uint64_t *input);
-static bool encode_datastream_bound_ids(zcbor_state_t *state, const struct datastream_bound_ids *input);
-static bool encode_scheduling_stream(zcbor_state_t *state, const struct scheduling_stream *input);
 static bool encode_repeated_ota_profile_ota_boot_state(zcbor_state_t *state, const struct ota_profile_ota_boot_state *input);
 static bool encode_repeated_ota_profile_ota_rollback_reason(zcbor_state_t *state, const struct ota_profile_ota_rollback_reason *input);
 static bool encode_ota_profile(zcbor_state_t *state, const struct ota_profile *input);
@@ -97,6 +93,7 @@ static bool encode_time_response(zcbor_state_t *state, const struct time_respons
 static bool encode_ota_desired(zcbor_state_t *state, const struct ota_desired *input);
 static bool encode_config_desired(zcbor_state_t *state, const struct config_desired *input);
 static bool encode_ingestion_ack(zcbor_state_t *state, const void *input);
+static bool encode_factory_reset(zcbor_state_t *state, const struct factory_reset *input);
 static bool encode_command(zcbor_state_t *state, const struct command *input);
 static bool encode_guardrail_report(zcbor_state_t *state, const struct guardrail_report *input);
 static bool encode_log_event(zcbor_state_t *state, const struct log_event *input);
@@ -107,12 +104,10 @@ static bool encode_time_request(zcbor_state_t *state, const struct time_request 
 static bool encode_ota_reported(zcbor_state_t *state, const struct ota_reported *input);
 static bool encode_config_reported(zcbor_state_t *state, const struct config_reported *input);
 static bool encode_command_result(zcbor_state_t *state, const struct command_result_r *input);
-static bool encode_state(zcbor_state_t *state, const struct state *input);
+static bool encode_state(zcbor_state_t *state, const struct state_readings *input);
 static bool encode_heartbeat(zcbor_state_t *state, const struct heartbeat *input);
 static bool encode_scheduling_declarations(zcbor_state_t *state, const struct scheduling_declarations *input);
 static bool encode_scheduling_ready(zcbor_state_t *state, const void *input);
-static bool encode_datastream_bound(zcbor_state_t *state, const struct datastream_bound *input);
-static bool encode_datastream_bind(zcbor_state_t *state, const struct datastream_bind *input);
 static bool encode_bootstrap_error(zcbor_state_t *state, const struct zcbor_string *input);
 static bool encode_bootstrap_committed(zcbor_state_t *state, const struct bootstrap_committed *input);
 static bool encode_bootstrap_auth(zcbor_state_t *state, const struct bootstrap_auth *input);
@@ -150,25 +145,16 @@ static bool encode_repeated_ota_desired_ota_release_id(
 	return res;
 }
 
-static bool encode_repeated_datastream_binding_keys_tstr1_48(
-		zcbor_state_t *state, const struct zcbor_string *input)
+static bool encode_scheduling_stream(
+		zcbor_state_t *state, const struct scheduling_stream *input)
 {
 	zcbor_log("%s\r\n", __func__);
 
-	bool res = ((((((*input).len >= 1)
-	&& ((*input).len <= 48)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
-	&& (zcbor_tstr_encode(state, (&(*input))))));
-
-	log_result(state, res, __func__);
-	return res;
-}
-
-static bool encode_datastream_binding_keys(
-		zcbor_state_t *state, const struct datastream_binding_keys *input)
-{
-	zcbor_log("%s\r\n", __func__);
-
-	bool res = (((zcbor_list_start_encode(state, 64) && ((zcbor_multi_encode_minmax(1, 64, &(*input).datastream_binding_keys_tstr1_48_count, (zcbor_encoder_t *)encode_repeated_datastream_binding_keys_tstr1_48, state, (*&(*input).datastream_binding_keys_tstr1_48), sizeof(struct zcbor_string))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_list_end_encode(state, 64))));
+	bool res = (((zcbor_list_start_encode(state, 2) && (((((((((*input).scheduling_stream_scheduling_key.len >= 1)
+	&& ((*input).scheduling_stream_scheduling_key.len <= 48)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
+	&& (zcbor_tstr_encode(state, (&(*input).scheduling_stream_scheduling_key))))
+	&& (((((*input).scheduling_stream_scheduling_mode <= 1)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
+	&& (zcbor_uint64_encode(state, (&(*input).scheduling_stream_scheduling_mode))))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_list_end_encode(state, 2))));
 
 	log_result(state, res, __func__);
 	return res;
@@ -297,43 +283,6 @@ static bool encode_capabilities(
 	return res;
 }
 
-static bool encode_repeated_datastream_bound_ids_compact_id_m(
-		zcbor_state_t *state, const uint64_t *input)
-{
-	zcbor_log("%s\r\n", __func__);
-
-	bool res = ((((((((((*input) <= UINT16_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
-	&& (zcbor_uint64_encode(state, (&(*input))))));
-
-	log_result(state, res, __func__);
-	return res;
-}
-
-static bool encode_datastream_bound_ids(
-		zcbor_state_t *state, const struct datastream_bound_ids *input)
-{
-	zcbor_log("%s\r\n", __func__);
-
-	bool res = (((zcbor_list_start_encode(state, 64) && ((zcbor_multi_encode_minmax(1, 64, &(*input).datastream_bound_ids_compact_id_m_count, (zcbor_encoder_t *)encode_repeated_datastream_bound_ids_compact_id_m, state, (*&(*input).datastream_bound_ids_compact_id_m), sizeof(uint64_t))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_list_end_encode(state, 64))));
-
-	log_result(state, res, __func__);
-	return res;
-}
-
-static bool encode_scheduling_stream(
-		zcbor_state_t *state, const struct scheduling_stream *input)
-{
-	zcbor_log("%s\r\n", __func__);
-
-	bool res = (((zcbor_list_start_encode(state, 2) && (((((((((((*input).scheduling_stream_scheduling_id <= UINT16_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
-	&& (zcbor_uint64_encode(state, (&(*input).scheduling_stream_scheduling_id))))
-	&& (((((*input).scheduling_stream_scheduling_mode <= 1)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
-	&& (zcbor_uint64_encode(state, (&(*input).scheduling_stream_scheduling_mode))))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_list_end_encode(state, 2))));
-
-	log_result(state, res, __func__);
-	return res;
-}
-
 static bool encode_repeated_ota_profile_ota_boot_state(
 		zcbor_state_t *state, const struct ota_profile_ota_boot_state *input)
 {
@@ -390,18 +339,17 @@ static bool encode_command_result_ok(
 {
 	zcbor_log("%s\r\n", __func__);
 
-	bool res = (((zcbor_list_start_encode(state, 8) && (((((((((((*input).command_result_ok_result_ok_generation <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
-	&& (zcbor_uint64_encode(state, (&(*input).command_result_ok_result_ok_generation))))
-	&& (((((((*input).command_result_ok_result_ok_command_id.len == 16)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
+	bool res = (((zcbor_list_start_encode(state, 7) && (((((((((*input).command_result_ok_result_ok_command_id.len == 16)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
 	&& (zcbor_bstr_encode(state, (&(*input).command_result_ok_result_ok_command_id))))
-	&& (((((((((*input).command_result_ok_result_ok_compact_id <= UINT16_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
-	&& (zcbor_uint64_encode(state, (&(*input).command_result_ok_result_ok_compact_id))))
+	&& (((((((*input).command_result_ok_result_ok_key.len >= 1)
+	&& ((*input).command_result_ok_result_ok_key.len <= 48)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
+	&& (zcbor_tstr_encode(state, (&(*input).command_result_ok_result_ok_key))))
 	&& (((((*input).command_result_ok_result_ok_status <= 2)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
 	&& (zcbor_uint64_encode(state, (&(*input).command_result_ok_result_ok_status))))
 	&& ((encode_typed_value_fields(state, (&(*input).command_result_ok_typed_value_fields_m))))
 	&& (((((((*input).command_result_ok_result_ok_version <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
 	&& (zcbor_uint64_encode(state, (&(*input).command_result_ok_result_ok_version))))
-	&& ((encode_correlation_id(state, (&(*input).command_result_ok_result_ok_correlation_id))))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_list_end_encode(state, 8))));
+	&& ((encode_correlation_id(state, (&(*input).command_result_ok_result_ok_correlation_id))))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_list_end_encode(state, 7))));
 
 	log_result(state, res, __func__);
 	return res;
@@ -412,12 +360,11 @@ static bool encode_command_result_error(
 {
 	zcbor_log("%s\r\n", __func__);
 
-	bool res = (((zcbor_list_start_encode(state, 8) && (((((((((((*input).command_result_error_result_error_generation <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
-	&& (zcbor_uint64_encode(state, (&(*input).command_result_error_result_error_generation))))
-	&& (((((((*input).command_result_error_result_error_command_id.len == 16)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
+	bool res = (((zcbor_list_start_encode(state, 7) && (((((((((*input).command_result_error_result_error_command_id.len == 16)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
 	&& (zcbor_bstr_encode(state, (&(*input).command_result_error_result_error_command_id))))
-	&& (((((((((*input).command_result_error_result_error_compact_id <= UINT16_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
-	&& (zcbor_uint64_encode(state, (&(*input).command_result_error_result_error_compact_id))))
+	&& (((((((*input).command_result_error_result_error_key.len >= 1)
+	&& ((*input).command_result_error_result_error_key.len <= 48)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
+	&& (zcbor_tstr_encode(state, (&(*input).command_result_error_result_error_key))))
 	&& (((((*input).command_result_error_result_error_status >= 3)
 	&& ((*input).command_result_error_result_error_status <= UINT8_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
 	&& (zcbor_uint64_encode(state, (&(*input).command_result_error_result_error_status))))
@@ -429,7 +376,7 @@ static bool encode_command_result_error(
 	&& (zcbor_tstr_encode(state, (&(*input).command_result_error_result_error_message))))
 	&& (((((((*input).command_result_error_result_error_version <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
 	&& (zcbor_uint64_encode(state, (&(*input).command_result_error_result_error_version))))
-	&& ((encode_correlation_id(state, (&(*input).command_result_error_result_error_correlation_id))))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_list_end_encode(state, 8))));
+	&& ((encode_correlation_id(state, (&(*input).command_result_error_result_error_correlation_id))))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_list_end_encode(state, 7))));
 
 	log_result(state, res, __func__);
 	return res;
@@ -468,8 +415,9 @@ static bool encode_state_reading(
 {
 	zcbor_log("%s\r\n", __func__);
 
-	bool res = (((zcbor_list_start_encode(state, 4) && (((((((((((*input).state_reading_reading_compact_id <= UINT16_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
-	&& (zcbor_uint64_encode(state, (&(*input).state_reading_reading_compact_id))))
+	bool res = (((zcbor_list_start_encode(state, 4) && (((((((((*input).state_reading_reading_key.len >= 1)
+	&& ((*input).state_reading_reading_key.len <= 48)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
+	&& (zcbor_tstr_encode(state, (&(*input).state_reading_reading_key))))
 	&& ((encode_typed_value_fields(state, (&(*input).state_reading_typed_value_fields_m))))
 	&& (((((((*input).state_reading_reading_revision <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
 	&& (zcbor_uint64_encode(state, (&(*input).state_reading_reading_revision))))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_list_end_encode(state, 4))));
@@ -1221,23 +1169,36 @@ static bool encode_ingestion_ack(
 	return res;
 }
 
+static bool encode_factory_reset(
+		zcbor_state_t *state, const struct factory_reset *input)
+{
+	zcbor_log("%s\r\n", __func__);
+
+	bool res = (((zcbor_list_start_encode(state, 3) && (((((((((*input).factory_reset_reset_id.len == 16)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
+	&& (zcbor_bstr_encode(state, (&(*input).factory_reset_reset_id))))
+	&& ((zcbor_uint64_encode(state, (&(*input).factory_reset_reset_expires))))
+	&& ((encode_correlation_id(state, (&(*input).factory_reset_reset_correlation))))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_list_end_encode(state, 3))));
+
+	log_result(state, res, __func__);
+	return res;
+}
+
 static bool encode_command(
 		zcbor_state_t *state, const struct command *input)
 {
 	zcbor_log("%s\r\n", __func__);
 
-	bool res = (((zcbor_list_start_encode(state, 9) && (((((((((((*input).command_generation <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
-	&& (zcbor_uint64_encode(state, (&(*input).command_generation))))
-	&& (((((((*input).command_id.len == 16)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
+	bool res = (((zcbor_list_start_encode(state, 8) && (((((((((*input).command_id.len == 16)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
 	&& (zcbor_bstr_encode(state, (&(*input).command_id))))
-	&& (((((((((*input).command_compact_id <= UINT16_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
-	&& (zcbor_uint64_encode(state, (&(*input).command_compact_id))))
+	&& (((((((*input).command_key.len >= 1)
+	&& ((*input).command_key.len <= 48)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
+	&& (zcbor_tstr_encode(state, (&(*input).command_key))))
 	&& ((encode_typed_value_fields(state, (&(*input).command_typed_value_fields_m))))
 	&& (((((((*input).command_desired_version <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
 	&& (zcbor_uint64_encode(state, (&(*input).command_desired_version))))
 	&& ((zcbor_uint64_encode(state, (&(*input).command_expires_at_utc_ms))))
 	&& ((encode_correlation_id(state, (&(*input).command_correlation_id))))
-	&& (!(*input).command_guardrail_latch_present || encode_repeated_command_guardrail_latch(state, (&(*input).command_guardrail_latch)))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_list_end_encode(state, 9))));
+	&& (!(*input).command_guardrail_latch_present || encode_repeated_command_guardrail_latch(state, (&(*input).command_guardrail_latch)))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_list_end_encode(state, 8))));
 
 	log_result(state, res, __func__);
 	return res;
@@ -1250,8 +1211,9 @@ static bool encode_guardrail_report(
 
 	bool res = (((zcbor_list_start_encode(state, 6) && (((((((((((*input).guardrail_report_guardrail_generation <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
 	&& (zcbor_uint64_encode(state, (&(*input).guardrail_report_guardrail_generation))))
-	&& (((((((((*input).guardrail_report_guardrail_stream <= UINT16_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
-	&& (zcbor_uint64_encode(state, (&(*input).guardrail_report_guardrail_stream))))
+	&& (((((((*input).guardrail_report_guardrail_stream.len >= 1)
+	&& ((*input).guardrail_report_guardrail_stream.len <= 48)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
+	&& (zcbor_tstr_encode(state, (&(*input).guardrail_report_guardrail_stream))))
 	&& (((((*input).guardrail_report_guardrail_status >= 1)
 	&& ((*input).guardrail_report_guardrail_status <= 7)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
 	&& (zcbor_uint64_encode(state, (&(*input).guardrail_report_guardrail_status))))
@@ -1394,13 +1356,11 @@ static bool encode_command_result(
 }
 
 static bool encode_state(
-		zcbor_state_t *state, const struct state *input)
+		zcbor_state_t *state, const struct state_readings *input)
 {
 	zcbor_log("%s\r\n", __func__);
 
-	bool res = (((zcbor_list_start_encode(state, 2) && (((((((((((*input).state_generation <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
-	&& (zcbor_uint64_encode(state, (&(*input).state_generation))))
-	&& ((encode_state_readings(state, (&(*input).state_values))))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_list_end_encode(state, 2))));
+	bool res = (((zcbor_list_start_encode(state, 1) && ((((encode_state_readings(state, (&(*input)))))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_list_end_encode(state, 1))));
 
 	log_result(state, res, __func__);
 	return res;
@@ -1444,13 +1404,11 @@ static bool encode_scheduling_declarations(
 {
 	zcbor_log("%s\r\n", __func__);
 
-	bool res = (((zcbor_list_start_encode(state, 4) && (((((((((((*input).scheduling_declarations_scheduling_generation <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
-	&& (zcbor_uint64_encode(state, (&(*input).scheduling_declarations_scheduling_generation))))
-	&& (((((*input).scheduling_declarations_scheduling_offset <= 64)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
+	bool res = (((zcbor_list_start_encode(state, 3) && (((((((*input).scheduling_declarations_scheduling_offset <= 64)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
 	&& (zcbor_uint64_encode(state, (&(*input).scheduling_declarations_scheduling_offset))))
 	&& (((((*input).scheduling_declarations_scheduling_total <= 64)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
 	&& (zcbor_uint64_encode(state, (&(*input).scheduling_declarations_scheduling_total))))
-	&& ((zcbor_list_start_encode(state, 16) && ((zcbor_multi_encode_minmax(0, 16, &(*input).scheduling_declarations_scheduling_streams_scheduling_stream_m_count, (zcbor_encoder_t *)encode_scheduling_stream, state, (*&(*input).scheduling_declarations_scheduling_streams_scheduling_stream_m), sizeof(struct scheduling_stream))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_list_end_encode(state, 16)))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_list_end_encode(state, 4))));
+	&& ((zcbor_list_start_encode(state, 8) && ((zcbor_multi_encode_minmax(0, 8, &(*input).scheduling_declarations_scheduling_streams_scheduling_stream_m_count, (zcbor_encoder_t *)encode_scheduling_stream, state, (*&(*input).scheduling_declarations_scheduling_streams_scheduling_stream_m), sizeof(struct scheduling_stream))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_list_end_encode(state, 8)))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_list_end_encode(state, 3))));
 
 	log_result(state, res, __func__);
 	return res;
@@ -1462,32 +1420,6 @@ static bool encode_scheduling_ready(
 	zcbor_log("%s\r\n", __func__);
 
 	bool res = (((zcbor_list_start_encode(state, 0) && zcbor_list_end_encode(state, 0))));
-
-	log_result(state, res, __func__);
-	return res;
-}
-
-static bool encode_datastream_bound(
-		zcbor_state_t *state, const struct datastream_bound *input)
-{
-	zcbor_log("%s\r\n", __func__);
-
-	bool res = (((zcbor_list_start_encode(state, 2) && (((((((((((*input).datastream_bound_bound_generation <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
-	&& (zcbor_uint64_encode(state, (&(*input).datastream_bound_bound_generation))))
-	&& ((encode_datastream_bound_ids(state, (&(*input).datastream_bound_bound_ids))))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_list_end_encode(state, 2))));
-
-	log_result(state, res, __func__);
-	return res;
-}
-
-static bool encode_datastream_bind(
-		zcbor_state_t *state, const struct datastream_bind *input)
-{
-	zcbor_log("%s\r\n", __func__);
-
-	bool res = (((zcbor_list_start_encode(state, 2) && (((((((((((*input).datastream_bind_binding_generation <= UINT32_MAX)) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))) || (zcbor_error(state, ZCBOR_ERR_WRONG_RANGE), false))
-	&& (zcbor_uint64_encode(state, (&(*input).datastream_bind_binding_generation))))
-	&& ((encode_datastream_binding_keys(state, (&(*input).datastream_bind_binding_keys))))) || (zcbor_list_map_end_force_encode(state), false)) && zcbor_list_end_encode(state, 2))));
 
 	log_result(state, res, __func__);
 	return res;
@@ -1711,30 +1643,6 @@ int cbor_encode_bootstrap_error(
 }
 
 
-int cbor_encode_datastream_bind(
-		uint8_t *payload, size_t payload_len,
-		const struct datastream_bind *input,
-		size_t *payload_len_out)
-{
-	zcbor_state_t states[4];
-
-	return zcbor_entry_function(payload, payload_len, (void *)input, payload_len_out, states,
-		(zcbor_decoder_t *)encode_datastream_bind, sizeof(states) / sizeof(zcbor_state_t), 1);
-}
-
-
-int cbor_encode_datastream_bound(
-		uint8_t *payload, size_t payload_len,
-		const struct datastream_bound *input,
-		size_t *payload_len_out)
-{
-	zcbor_state_t states[4];
-
-	return zcbor_entry_function(payload, payload_len, (void *)input, payload_len_out, states,
-		(zcbor_decoder_t *)encode_datastream_bound, sizeof(states) / sizeof(zcbor_state_t), 1);
-}
-
-
 int cbor_encode_scheduling_ready(
 		uint8_t *payload, size_t payload_len,
 		const void *input,
@@ -1773,7 +1681,7 @@ int cbor_encode_heartbeat(
 
 int cbor_encode_state(
 		uint8_t *payload, size_t payload_len,
-		const struct state *input,
+		const struct state_readings *input,
 		size_t *payload_len_out)
 {
 	zcbor_state_t states[6];
@@ -1900,6 +1808,18 @@ int cbor_encode_command(
 
 	return zcbor_entry_function(payload, payload_len, (void *)input, payload_len_out, states,
 		(zcbor_decoder_t *)encode_command, sizeof(states) / sizeof(zcbor_state_t), 1);
+}
+
+
+int cbor_encode_factory_reset(
+		uint8_t *payload, size_t payload_len,
+		const struct factory_reset *input,
+		size_t *payload_len_out)
+{
+	zcbor_state_t states[4];
+
+	return zcbor_entry_function(payload, payload_len, (void *)input, payload_len_out, states,
+		(zcbor_decoder_t *)encode_factory_reset, sizeof(states) / sizeof(zcbor_state_t), 1);
 }
 
 

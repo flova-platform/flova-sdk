@@ -25,6 +25,7 @@ template <typename T> class FlovaPhaseStorage {
   }
   void reset() { delete value_; value_ = nullptr; }
   explicit operator bool() const { return value_ != nullptr; }
+  T& operator*() { return *value_; }
   T* operator->() { return value_; }
   const T* operator->() const { return value_; }
  private:

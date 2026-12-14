@@ -71,11 +71,13 @@ class ArduinoFlovaLink : public FlovaClientLink {
 
   bool takeConfigurationRecord(FlovaLinkConfigurationRecord& output) override {
     if (!configurationPendingCount_) return false;
-    output = pendingRecords_->configuration_[configurationPendingHead_];
+    output = policyQueue_->records[configurationPendingHead_];
     configurationPendingHead_ =
         static_cast<uint8_t>((configurationPendingHead_ + 1) %
                              kConfigurationPendingSlots);
     --configurationPendingCount_;
+    if (!configurationPendingCount_ && output.phase == FlovaLinkConfigurationPhase::End)
+      policyQueue_.reset();
     return true;
   }
 
@@ -246,7 +248,7 @@ class ArduinoFlovaLink : public FlovaClientLink {
   }
 
   bool connected() const override {
-    return const_cast<ArduinoDeviceLink&>(transport_).connected() && bound_;
+    return const_cast<ArduinoDeviceLink&>(transport_).connected();
   }
 
   bool send(const flova::Message& message) override {
@@ -254,7 +256,6 @@ class ArduinoFlovaLink : public FlovaClientLink {
     if (message.kind == flova::MessageKind::StateUpdate) {
       FlovaLinkStateBatch batch = {};
       batch.messageId = message.messageId;
-      batch.configurationGeneration = configurationGeneration_;
       batch.count = 1;
       batch.readings[0].datastreamId = message.datastreamId;
       batch.readings[0].revision = message.revision;
@@ -286,7 +287,9 @@ class ArduinoFlovaLink : public FlovaClientLink {
                               ? FlovaLinkResultStatus::Rejected
                               : FlovaLinkResultStatus::Error;
     result.duplicate = result.status == FlovaLinkResultStatus::Duplicate;
-    if (!toLinkValue(result.value, message.value)) return false;
+    if (!message.datastreamId)
+      flova::Value::copy(result.unresolvedKey, message.unresolvedKey);
+    else if (!toLinkValue(result.value, message.value)) return false;
     strncpy(result.errorCode, message.reason, sizeof(result.errorCode) - 1);
     result.errorCode[sizeof(result.errorCode) - 1] = 0;
     return transport_.publishCommandResult(result);
@@ -310,6 +313,9 @@ class ArduinoFlovaLink : public FlovaClientLink {
       // Short-lived sessions should not reset an escalating retry delay.
       if (!online_) {
         online_ = true;
+#if FLOVA_ACTUATOR_CONTROL || FLOVA_OFFLINE_GUARDRAIL_CAPACITY
+        if (++connectionEpoch_ == 0) ++connectionEpoch_;
+#endif
         onlineSince_ = millis();
       }
       if (millis() - onlineSince_ >= 30000UL) {
@@ -363,7 +369,6 @@ class ArduinoFlovaLink : public FlovaClientLink {
     if (!connected() || !reader || !count || count > FLOVA_LINK_MAX_STATE_READINGS) return 0;
     FlovaLinkStateBatch batch = {};
     batch.messageId = messageId;
-    batch.configurationGeneration = configurationGeneration_;
     batch.count = static_cast<uint8_t>(count);
     flova::Value value;
     for (size_t i = 0; i < count; ++i) {
@@ -371,53 +376,31 @@ class ArduinoFlovaLink : public FlovaClientLink {
       if (!reader(context, i, reading.datastreamId, reading.revision, value) ||
           !toLinkValue(reading.value, value)) return 0;
     }
-    return transport_.publishState(batch) ? count : 0;
-  }
-
-  bool bindDatastreams(const char* const* keys, size_t count, DatastreamId* ids) override {
-    if (!keys || !ids || !count || count > ArduinoDeviceLink::kMaximumDatastreamBindings) return false;
-    if (count > 255) return false;
-    bindingCount_ = static_cast<uint8_t>(count);
-    for (size_t i = 0; i < count; ++i) {
-      ids[i] = FLOVA_INVALID_DATASTREAM_ID;
+    while (batch.count) {
+      bool tooLarge = false;
+      if (transport_.publishState(batch, &tooLarge)) return batch.count;
+      if (!tooLarge) return 0;
+      --batch.count;
     }
-    bound_ = false;
-    return transport_.setDatastreamKeys(keys, bindingCount_);
+    return 0;
   }
 
-  bool bindDatastreamKeys(flova::DatastreamKeyReader reader, void* context,
-                          size_t count, DatastreamId* ids) override {
-    if (!reader || !ids || !count || count > ArduinoDeviceLink::kMaximumDatastreamBindings)
-      return false;
-    bindingCount_ = static_cast<uint8_t>(count);
-    for (size_t i = 0; i < count; ++i) ids[i] = FLOVA_INVALID_DATASTREAM_ID;
-    bound_ = false;
-    return transport_.setDatastreamKeyReader(reader, context, bindingCount_);
-  }
-
-  bool bindingReady() const override { return bindingCount_ == 0 || bound_; }
-
-  void clearDatastreamBindings() override {
-    bindingCount_ = 0;
-    bound_ = false;
-    transport_.clearDatastreamBindings();
-  }
-
-  bool readDatastreamBinding(DatastreamId* ids, size_t count) const override {
-    if (count != bindingCount_ || (count && !ids) || !bindingReady()) return false;
-    for (size_t i = 0; i < count; ++i) ids[i] = boundIds_[i];
-    return true;
+  void streamKeys(flova::DatastreamKeyReader reader, void* context) override {
+    transport_.streamKeys(reader, context);
   }
 
  private:
   struct PendingRecords {
     FlovaLinkBootstrapCommitted bootstrapCommitted_ = {};
-    FlovaLinkConfigurationRecord configuration_[2] = {};
     FlovaLinkOtaOffer otaOffer_ = {};
     // Borrowed for the synchronous receiver call; keep it off the command/ACK stack.
     flova::Message inboundMessage_;
   };
   FlovaPhaseStorage<PendingRecords> pendingRecords_;
+  struct PolicyQueue {
+    FlovaLinkConfigurationRecord records[2] = {};
+  };
+  FlovaPhaseStorage<PolicyQueue> policyQueue_;
 
   enum class Attempt { Bootstrap, Reconnect };
   template <typename Connect>
@@ -460,12 +443,12 @@ class ArduinoFlovaLink : public FlovaClientLink {
     // attempt takes ownership. Inbound callbacks borrow their workspace.
     clearPendingHeartbeat();
     online_ = false;
-    bound_ = false;
     leaveHandshake();
   }
 
   void resetPendingRecords() {
     pendingRecords_.reset();
+    policyQueue_.reset();
     bootstrapCommittedPending_ = otaPending_ = false;
     configurationPendingHead_ = configurationPendingTail_ = configurationPendingCount_ = 0;
   }
@@ -610,9 +593,10 @@ class ArduinoFlovaLink : public FlovaClientLink {
   }
 
   bool enqueueConfigurationRecord(const FlovaLinkConfigurationRecord& input) {
-    if (!pendingRecords_ || configurationPendingCount_ >= kConfigurationPendingSlots)
+    if (!pendingRecords_ || configurationPendingCount_ >= kConfigurationPendingSlots ||
+        !policyQueue_.create())
       return false;
-    pendingRecords_->configuration_[configurationPendingTail_] = input;
+    policyQueue_->records[configurationPendingTail_] = input;
     configurationPendingTail_ = static_cast<uint8_t>(
         (configurationPendingTail_ + 1) % kConfigurationPendingSlots);
     ++configurationPendingCount_;
@@ -634,21 +618,9 @@ class ArduinoFlovaLink : public FlovaClientLink {
     if (inbound.type == FlovaLinkMessageType::ConfigurationBegin ||
         inbound.type == FlovaLinkMessageType::ConfigurationRecord ||
         inbound.type == FlovaLinkMessageType::ConfigurationEnd) {
-      // Transport callbacks only use storage allocated at phase entry.
+      // Enter the optional transfer phase on its first record. Missing ACKs
+      // trigger retransmission if the bounded queue cannot be allocated.
       (void)enqueueConfigurationRecord(inbound.body.configuration);
-      return;
-    }
-    if (inbound.type == FlovaLinkMessageType::DatastreamBound) {
-      if (inbound.body.datastreamBound.count != bindingCount_) return;
-      for (uint8_t i = 0; i < bindingCount_; ++i) boundIds_[i] = inbound.body.datastreamBound.ids[i];
-#if FLOVA_ACTUATOR_CONTROL || FLOVA_OFFLINE_GUARDRAIL_CAPACITY
-      if (!bound_ || configurationGeneration_ != inbound.body.datastreamBound.generation) {
-        if (++connectionEpoch_ == 0) ++connectionEpoch_;
-      }
-#endif
-      configurationGeneration_ = inbound.body.datastreamBound.generation;
-      transport_.setConfigurationGeneration(configurationGeneration_);
-      bound_ = true;
       return;
     }
     if (inbound.type == FlovaLinkMessageType::Acknowledgement && lifecyclePendingId_ &&
@@ -709,7 +681,9 @@ class ArduinoFlovaLink : public FlovaClientLink {
       message.origin = origin(inbound.body.command.isUserCommand);
       idText(message.commandId, sizeof(message.commandId), inbound.body.command.commandId);
       idText(message.correlationId, sizeof(message.correlationId), inbound.body.command.correlationId);
-      if (!fromLinkValue(message.value, inbound.body.command.value)) return;
+      if (!message.datastreamId)
+        flova::Value::copy(message.unresolvedKey, inbound.body.command.unresolvedKey);
+      else if (!fromLinkValue(message.value, inbound.body.command.value)) return;
     } else if (inbound.type == FlovaLinkMessageType::TimeResponse) {
       if (inbound.body.timeResponse.requestId != pendingTimeRequestId_) return;
       message.kind = flova::MessageKind::TimeResponse;
@@ -725,9 +699,6 @@ class ArduinoFlovaLink : public FlovaClientLink {
   FlovaArduinoPlatform& platform_;
   ArduinoDeviceLink transport_;
   static const uint8_t kConfigurationPendingSlots = 2;
-  DatastreamId boundIds_[ArduinoDeviceLink::kMaximumDatastreamBindings] = {};
-  uint8_t bindingCount_ = 0;
-  bool bound_ = false;
 #if FLOVA_ACTUATOR_CONTROL || FLOVA_OFFLINE_GUARDRAIL_CAPACITY
   uint32_t connectionEpoch_ = 0;
 #endif
