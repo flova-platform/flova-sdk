@@ -2262,7 +2262,7 @@ class FlovaClient {
   bool otaResultPending_ = false;
   enum class OtaInstallPhase : uint8_t { Idle, Draining, Installing };
   OtaInstallPhase otaInstallPhase_ = OtaInstallPhase::Idle;
-  bool otaEnabled_ = false;
+  bool otaEnabled_ = FLOVA_ENABLE_OTA != 0;
   FlovaOtaPendingRecord otaPendingRecord_ = {};
   bool otaPendingRecordValid_ = false;
   bool otaActivationFailurePending_ = false;

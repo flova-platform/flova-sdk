@@ -12,7 +12,7 @@ LINK_LIMITS = (
     ("ArduinoDeviceLink::loop", re.compile(r"ArduinoDeviceLink::loop\("), 224),
 )
 
-ESP32_LIMITS = LINK_LIMITS + (
+ESP32_OTA_LIMITS = (
     ("FlovaEsp32Platform::transferOta", re.compile(r"FlovaEsp32Platform::transferOta\("), 512),
 )
 
@@ -33,7 +33,6 @@ ESP8266_LIMITS = LINK_LIMITS + (
     ("finishConfigurationApply", re.compile(r"finishConfigurationApply\(\)"), 256),
     ("finishConfigurationVerification", re.compile(r"finishConfigurationVerification\(\)"), 256),
     ("processOta", re.compile(r"FlovaClient::processOta\(\)"), 512),
-    ("FlovaEsp8266Platform::installOta", re.compile(r"FlovaEsp8266Platform::installOta\("), 768),
     ("sendSchedulingDeclarations", re.compile(r"sendSchedulingDeclarations\(\)"), 512),
     ("handleCommand", re.compile(r"handleCommand\("), 512),
     ("dispatchPendingFrame", re.compile(r"dispatchPendingFrame\(\)"), 256),
@@ -57,18 +56,28 @@ OPTIONAL_LIMITS = {
 }
 
 
+PROFILES = {
+    'firmware-esp32': LINK_LIMITS,
+    'firmware-esp8266': ESP8266_LIMITS,
+    'esp32-touch-test-ble': ESP32_OTA_LIMITS,
+    'esp8266-touch-test-ota': (
+        ('FlovaEsp8266Platform::installOta', re.compile(r'FlovaEsp8266Platform::installOta\('), 768),
+    ),
+}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "profiles", nargs="*", default=["firmware-esp8266"],
-        choices=["firmware-esp8266", "firmware-esp32"],
+        choices=PROFILES,
     )
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     failed = False
     for target in args.profiles:
         directory = root / ".pio" / "build" / target
-        limits = ESP8266_LIMITS if target == 'firmware-esp8266' else ESP32_LIMITS
+        limits = PROFILES[target]
         usages = {name: -1 for name, _, _ in limits}
         for path in directory.rglob("*.su"):
             for line in path.read_text(errors="replace").splitlines():

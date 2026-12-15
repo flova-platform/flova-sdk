@@ -27,6 +27,9 @@ for index, folder in enumerate(folders, start=len(environments)):
         subprocess.run(['pio', 'run', '--project-dir', str(root / 'examples' / folder)], check=True)
 
 # Check the binaries on the runner that built them.
+for target in ['esp32-touch-test-ble', 'esp8266-touch-test-ota']:
+    if target in selected:
+        subprocess.run(['scripts/check_esp8266_stack_usage.py', target], cwd=root, check=True)
 for target in ['firmware-esp32', 'firmware-esp8266']:
     if target not in environments:
         parser.error(f'missing required example: {target}')

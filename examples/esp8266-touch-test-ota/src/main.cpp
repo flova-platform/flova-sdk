@@ -1,3 +1,5 @@
+#define FLOVA_ENABLE_SOFTAP 1
+#define FLOVA_ENABLE_OTA 1
 #include <Arduino.h>
 #include <FlovaSDK.h>
 

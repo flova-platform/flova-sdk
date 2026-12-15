@@ -145,8 +145,24 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
     wifi_prov_mgr_set_app_info("flova", FLOVA_FIRMWARE_VERSION, capabilities,
                                sizeof(capabilities) / sizeof(capabilities[0]));
 
-    char serviceName[24] = {};
-    snprintf(serviceName, sizeof(serviceName), "Flova-BLE-%s", tag_);
+    char serviceName[30] = {};
+#ifdef FLOVA_BLE_NAME
+    // Bound devices must keep the account-derived discovery tag.
+    static_assert(sizeof(FLOVA_BLE_NAME) > 1 && sizeof(FLOVA_BLE_NAME) <= 23,
+                  "FLOVA_BLE_NAME must be 1 to 22 UTF-8 bytes");
+    if (tag_[0] == 'N') {
+      // Flova first-time setup service, little-endian on the wire.
+      // cef6fa7b-c7d4-468b-9603-c3aac3333070
+      static uint8_t setupUuid[] = {0x70, 0x30, 0x33, 0xc3, 0xaa, 0xc3, 0x03, 0x96,
+                                    0x8b, 0x46, 0xd4, 0xc7, 0x7b, 0xfa, 0xf6, 0xce};
+      wifi_prov_scheme_ble_set_service_uuid(setupUuid);
+      snprintf(serviceName, sizeof(serviceName), "%s-%06lX",
+               FLOVA_BLE_NAME, static_cast<unsigned long>(ESP.getEfuseMac() >> 24) & 0xffffffUL);
+    } else
+#endif
+    {
+      snprintf(serviceName, sizeof(serviceName), "Flova-BLE-%s", tag_);
+    }
     if (wifi_prov_mgr_start_provisioning(
             WIFI_PROV_SECURITY_1, pop_[0] ? pop_ : nullptr, serviceName,
             nullptr) != ESP_OK) {

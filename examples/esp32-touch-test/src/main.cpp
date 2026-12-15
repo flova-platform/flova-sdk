@@ -1,4 +1,6 @@
+#define FLOVA_ENABLE_SOFTAP 1
 #include <Arduino.h>
+#define FLOVA_SOFTAP_NAME "Touch Light"  // Optional, up to 13 UTF-8 bytes.
 #include <FlovaSDK.h>
 
 const uint8_t TOUCH_PIN = 4;

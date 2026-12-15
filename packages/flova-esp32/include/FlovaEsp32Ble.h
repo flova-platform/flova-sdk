@@ -2,8 +2,15 @@
 
 #include <FlovaEsp32.h>
 #include <FlovaEsp32BleIdentity.h>
+#if FLOVA_ENABLE_BLE_CONTROL
 #include <FlovaEsp32LocalControl.h>
+#endif
+#if FLOVA_ENABLE_BLE_PROVISIONING
 #include <FlovaEsp32BleProvisioning.h>
+#if FLOVA_ENABLE_SOFTAP
+#include <FlovaEsp32DualProvisioning.h>
+#endif
+#endif
 
 #if defined(FLOVA_FIRMWARE_TARGET)
 #define FLOVA_ESP32_BLE_TARGET FLOVA_FIRMWARE_TARGET
@@ -25,31 +32,45 @@ class FlovaEsp32Ble final {
         client_(link_, provisioning_, network_, tlsClock_, identity_, storage_,
                 clock_, logger_, entropy_, hardware_) {
     client_.setFirmwareTarget(FLOVA_ESP32_BLE_TARGET);
+#if FLOVA_ENABLE_OTA
     client_.setOtaProfile(FlovaOtaStrategy::Ab, FLOVA_ESP32_BLE_LAYOUT, true);
-    client_.setOtaEnabled(true);
+#endif
   }
 
   // Optional first-claim policy runs on the BLE task; never block here.
   bool begin(int pairingLed = -1, bool (*allowEnrollment)() = nullptr) {
-    if (!managed_.begin(pairingLed, allowEnrollment)) {
+#if FLOVA_ENABLE_BLE_PROVISIONING
+    const bool initialized = managed_.begin(pairingLed, allowEnrollment);
+#else
+    (void)pairingLed;
+    (void)allowEnrollment;
+    const bool initialized = managed_.resume(FLOVA_ENABLE_BLE_CONTROL != 0);
+#endif
+    if (!initialized) {
       Serial.println("[flova] Bluetooth identity initialization failed");
       return false;
     }
     if (managed_.automatic()) storage_.useBluetoothStorage();
+#if FLOVA_ENABLE_BLE_PROVISIONING
     provisioning_.configure(managed_);
-    started_ = client_.begin(true);
+#endif
+    started_ = client_.begin(FLOVA_ENABLE_BLE_PROVISIONING != 0);
     return started_;
   }
   bool logEvent(const char* code, const char* message = "") {
     return client_.logEvent(code, message);
   }
   void run() {
-    managed_.poll();
+#if FLOVA_ENABLE_BLE_PROVISIONING
+    if (client_.provisioning()) managed_.poll();
+#endif
     if (!started_) return;
     client_.run();
     if (client_.restartRequired() && !customRestart_) ESP.restart();
+#if FLOVA_ENABLE_BLE_CONTROL
     client_.device().bluetoothControls(allowed_);
     if (managed_.control[0]) nearby_.run(*this);
+#endif
   }
   bool provisioning() const { return client_.provisioning(); }
   FlovaLifecycle lifecycle() const { return client_.lifecycle(); }
@@ -103,15 +124,36 @@ class FlovaEsp32Ble final {
   FlovaEsp32Storage storage_;
   ArduinoFlovaClock clock_;
   ArduinoFlovaLogger logger_;
+  FlovaEsp32BleIdentity managed_;
+#if FLOVA_ENABLE_BLE_PROVISIONING
+#if FLOVA_ENABLE_SOFTAP
+  FlovaEsp32DualProvisioning provisioning_{storage_};
+#else
   FlovaEsp32BleProvisioning provisioning_;
+#endif
+#else
+  // A factory reset must still revoke an existing owner's offline keys.
+  class StoredIdentityAdapter final : public FlovaProvisioningAdapter {
+   public:
+    explicit StoredIdentityAdapter(FlovaEsp32BleIdentity& identity) : identity_(identity) {}
+    bool invalidateOfflineAccess() override { return identity_.invalidateOfflineAccess(); }
+   private:
+    FlovaEsp32BleIdentity& identity_;
+  } provisioning_{managed_};
+#endif
+#if FLOVA_ENABLE_BLE_PROVISIONING && FLOVA_ENABLE_SOFTAP
+  FlovaEsp32DualNetwork network_{storage_};
+#else
   FlovaEsp32PlatformNetwork network_;
+#endif
   ArduinoFlovaUtcBootstrap<WiFiUDP> tlsClock_;
   FlovaEsp32Identity identity_;
   ArduinoFlovaManualHardware hardware_;
   FlovaClient client_;
-  FlovaEsp32BleIdentity managed_;
+#if FLOVA_ENABLE_BLE_CONTROL
   DatastreamId allowed_[4] = {};
   FlovaEsp32LocalControl nearby_{managed_.control, allowed_};
+#endif
   bool started_ = false;
   bool customRestart_ = false;
 };

@@ -1,3 +1,4 @@
+#define FLOVA_ENABLE_SOFTAP 1
 #include <Arduino.h>
 #include <FlovaSDK.h>
 #include <WiFi.h>

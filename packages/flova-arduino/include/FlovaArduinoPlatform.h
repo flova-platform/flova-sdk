@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <FlovaFeatures.h>
 #include <FlovaLinkStream.h>
 #include <FlovaFlashLog.h>
 
@@ -49,7 +50,7 @@ class FlovaArduinoPlatform : public FlovaLinkStream {
   virtual bool confirmOtaBoot() { return false; }
   virtual bool rollbackOtaBoot() { return false; }
   virtual flova::OtaInstallResult installOta(
-      const FlovaLinkOtaOffer&) = 0;
+      const FlovaLinkOtaOffer&) { return flova::OtaInstallResult::ResourceUnavailable; }
   virtual bool beginOtaInstall(const FlovaLinkOtaOffer&) { return false; }
   virtual bool otaInstallInProgress() const { return false; }
   virtual bool takeOtaInstallResult(flova::OtaInstallResult&) { return false; }

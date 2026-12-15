@@ -1,3 +1,4 @@
+#define FLOVA_ENABLE_SOFTAP 1
 #include <Adafruit_ST7789.h>
 #include <Arduino.h>
 #include <ESP8266WiFi.h>

@@ -9,7 +9,10 @@
 #include <FlovaEsp32Platform.h>
 #include <FlovaEsp32Services.h>
 #include <FlovaWifiProvisioning.h>
+#include <FlovaProvisioningSecurity.h>
+#if FLOVA_ENABLE_SOFTAP
 #include <FlovaEsp32Provisioning.h>
+#endif
 #include <adapters/ArduinoFlovaLink.h>
 #include <adapters/ArduinoFlovaManualHardware.h>
 
@@ -44,24 +47,30 @@ class ManagedEsp32 {
  protected:
   template <typename... Args>
   explicit ManagedEsp32(const char* setupPassword, Args&... args)
-      : transport_(entropy_, args...), provisioning_(storage_, setupPassword),
+      : transport_(entropy_, args...),
+#if FLOVA_ENABLE_SOFTAP
+        provisioning_(storage_, setupPassword),
+#endif
         network_(storage_), identity_("custom_arduino_esp32"),
         client_(transport_.link(), provisioning_, network_, tlsClock_, identity_,
                 storage_, clock_, logger_, entropy_, hardware_), recovery_(storage_, network_) {
+    (void)setupPassword;
     client_.setRestartHandler(scheduleManagedRestart, this);
   }
 
  public:
-  bool begin() { return client_.begin(true); }
+  bool begin() { return client_.begin(FLOVA_ENABLE_SOFTAP != 0); }
   bool logEvent(const char* code, const char* message = "") {
     return client_.logEvent(code, message);
   }
   void run() {
     client_.run();
     recovery_.restartIfDue(millis());
+#if FLOVA_ENABLE_SOFTAP
     recovery_.serviceSetup(client_, provisioning_, clock_);
+#endif
   }
-  bool startWifiSetup() { return client_.beginNetworkSetup(); }
+  bool startWifiSetup() { return FLOVA_ENABLE_SOFTAP && client_.beginNetworkSetup(); }
   bool cancelWifiSetup() {
     if (!client_.networkSetupActive()) return false;
     if (recovery_.state() == FlovaWifiRecovery::State::Idle) {
@@ -180,7 +189,11 @@ class ManagedEsp32 {
   ArduinoFlovaClock clock_;
   ArduinoFlovaLogger logger_;
   ArduinoFlovaManualHardware hardware_;
+#if FLOVA_ENABLE_SOFTAP
   FlovaEsp32ProvisioningWithWifiRecovery provisioning_;
+#else
+  FlovaProvisioningAdapter provisioning_;
+#endif
   FlovaEsp32StoredNetwork network_;
   ArduinoFlovaUtcBootstrap<WiFiUDP> tlsClock_;
   FlovaEsp32Identity identity_;

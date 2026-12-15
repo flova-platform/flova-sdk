@@ -1,8 +1,12 @@
 #pragma once
 
+#include <FlovaFeatures.h>
+
 #include <Arduino.h>
+#if FLOVA_ENABLE_OTA
 #include <HTTPClient.h>
 #include <Update.h>
+#endif
 #include <WiFiClientSecure.h>
 #include <atomic>
 #include <sdkconfig.h>
@@ -95,6 +99,7 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
     return linkOpenStatus_.load() != LinkOpenStatus::Failed;
   }
 
+#if FLOVA_ENABLE_OTA
   uint32_t otaMaxImageBytes() const override {
     return ESP.getFreeSketchSpace();
   }
@@ -119,6 +124,7 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
 #endif
   }
 
+#endif
   FlovaOtaBootState otaBootState() const override {
 #if defined(CONFIG_APP_ROLLBACK_ENABLE) && CONFIG_APP_ROLLBACK_ENABLE
     const esp_partition_t* running = esp_ota_get_running_partition();
@@ -146,6 +152,7 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
 #endif
   }
 
+#if FLOVA_ENABLE_OTA
   flova::OtaInstallResult installOta(const FlovaLinkOtaOffer& offer) override {
     // Board-loop fallback when task creation fails. Never compete with a
     // running installer for the shared Link write buffer.
@@ -263,10 +270,12 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
     return true;
   }
 
+#endif
  private:
   enum class LinkOpenStatus : uint8_t { Idle, Opening, Connected, Failed };
   enum class OtaTaskStatus : uint8_t { Idle, Running, Complete };
   static const uint32_t kLinkTaskStackBytes = 8192;
+#if FLOVA_ENABLE_OTA
   static const uint32_t kOtaTaskStackBytes = 8192;
 
   static void runOtaTask(void* context) {
@@ -276,6 +285,7 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
     vTaskDelete(nullptr);
   }
 
+#endif
   static void runLinkTask(void* context) {
     FlovaEsp32Platform* self = static_cast<FlovaEsp32Platform*>(context);
     {
@@ -349,6 +359,7 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
     vTaskDelete(nullptr);
   }
 
+#if FLOVA_ENABLE_OTA
   void abortUpdate() { Update.abort(); }
 
   static bool hashMatches(const uint8_t* bytes, size_t length,
@@ -362,6 +373,7 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
     return true;
   }
 
+#endif
   TaskHandle_t linkTask_ = nullptr;
   std::atomic<LinkOpenStatus> linkOpenStatus_{LinkOpenStatus::Idle};
   std::atomic<bool> linkCancel_{false};
@@ -369,8 +381,10 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
   std::atomic<bool> exited_{false};
   std::atomic<uint32_t> generation_{0};
   std::atomic<OtaTaskStatus> otaStatus_{OtaTaskStatus::Idle};
+#if FLOVA_ENABLE_OTA
   FlovaLinkOtaOffer otaOffer_ = {};
   flova::OtaInstallResult otaResult_ = flova::OtaInstallResult::DownloadFailed;
+#endif
   std::atomic<uint32_t> rxProduced_{0}, rxConsumed_{0};
   std::atomic<size_t> txLength_{0};
   uint8_t rx_[1024] = {};

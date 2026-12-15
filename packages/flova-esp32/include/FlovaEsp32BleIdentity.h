@@ -15,6 +15,14 @@ class FlovaEsp32BleIdentity {
   char control[33] = {};
   char tag[13] = {};
 
+  // Runtime-only builds must never generate a pairing identity or open enrollment.
+  bool resume(bool controlEnabled) {
+    if (!store_.begin("flova-ble", false)) return false;
+    if (!controlEnabled || !store_.isKey("root")) return true;
+    return store_.getBytes("root", root_, sizeof(root_)) == sizeof(root_) &&
+           derive("control", control, 16);
+  }
+
   bool begin(int ledPin, bool (*allowEnrollment)()) {
     if (!store_.begin("flova-ble", false)) return false;
     if (store_.isKey("root")) {
@@ -50,6 +58,9 @@ class FlovaEsp32BleIdentity {
 
   bool automatic() { return pairing() || store_.isKey("private"); }
   bool pairing() const { return pairing_; }
+  bool allowPortalClaim() const {
+    return pairing_ && (!allowEnrollment_ || allowEnrollment_());
+  }
 
   void poll() {
     if (!pairing() || pin_ < 0) return;
