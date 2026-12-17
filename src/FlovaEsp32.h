@@ -9,7 +9,10 @@
 #include <FlovaEsp32Platform.h>
 #include <FlovaEsp32Services.h>
 #include <FlovaWifiProvisioning.h>
+#include <FlovaProvisioningSecurity.h>
+#if FLOVA_ENABLE_SOFTAP
 #include <FlovaEsp32Provisioning.h>
+#endif
 #include <adapters/ArduinoFlovaLink.h>
 #include <adapters/ArduinoFlovaManualHardware.h>
 
@@ -20,10 +23,6 @@ class FlovaEsp32Entropy : public FlovaEntropySource {
 
 class FlovaEsp32;
 class FlovaEsp32WithLink;
-template <>
-struct flova::detail::UseResolvedDatastream<FlovaEsp32> : std::true_type {};
-template <>
-struct flova::detail::UseResolvedDatastream<FlovaEsp32WithLink> : std::true_type {};
 
 namespace flova {
 namespace detail {
@@ -44,24 +43,31 @@ class ManagedEsp32 {
  protected:
   template <typename... Args>
   explicit ManagedEsp32(const char* setupPassword, Args&... args)
-      : transport_(entropy_, args...), provisioning_(storage_, setupPassword),
+      : transport_(entropy_, args...),
+#if FLOVA_ENABLE_SOFTAP
+        provisioning_(storage_, setupPassword),
+#endif
         network_(storage_), identity_("custom_arduino_esp32"),
         client_(transport_.link(), provisioning_, network_, tlsClock_, identity_,
                 storage_, clock_, logger_, entropy_, hardware_), recovery_(storage_, network_) {
+    (void)setupPassword;
     client_.setRestartHandler(scheduleManagedRestart, this);
   }
 
  public:
-  bool begin() { return client_.begin(true); }
+  bool begin() { return client_.begin(FLOVA_ENABLE_SOFTAP != 0); }
   bool logEvent(const char* code, const char* message = "") {
     return client_.logEvent(code, message);
   }
   void run() {
     client_.run();
+    client_.recoverManaged(network_);
     recovery_.restartIfDue(millis());
+#if FLOVA_ENABLE_SOFTAP
     recovery_.serviceSetup(client_, provisioning_, clock_);
+#endif
   }
-  bool startWifiSetup() { return client_.beginNetworkSetup(); }
+  bool startWifiSetup() { return FLOVA_ENABLE_SOFTAP && client_.beginNetworkSetup(); }
   bool cancelWifiSetup() {
     if (!client_.networkSetupActive()) return false;
     if (recovery_.state() == FlovaWifiRecovery::State::Idle) {
@@ -74,55 +80,15 @@ class ManagedEsp32 {
     return recovery_.error()[0] ? recovery_.error() : client_.lastError();
   }
   bool connected() const { return client_.connected(); }
+  using State = FlovaClient::State;
+  State state() const { return client_.state(); }
+  void onConnected(void (*fn)()) { client_.onConnected(fn); }
+  void onDisconnected(void (*fn)()) { client_.onDisconnected(fn); }
+  void onStateChange(void (*fn)(State)) { client_.onStateChange(fn); }
+  void onError(void (*fn)(const char*)) { client_.onError(fn); }
   template <typename T>
-  bool report(const char* key, const T& value) { return client_.datastream<T>(key).report(value).accepted(); }
-  template <typename T>
-  flova::Datastream<T> flovaDatastream(const char* key) {
-    return client_.datastream<T>(key);
-  }
-  template <typename T>
-  flova::WriteResult flovaWrite(const char* key, const T& value) {
-    return client_.datastream<T>(key).write(value);
-  }
-  template <typename T>
-  bool flovaHasValue(const char* key) const {
-    return const_cast<ManagedEsp32*>(this)->client_.datastream<T>(key).hasValue();
-  }
-  template <typename T>
-  T flovaValue(const char* key) const {
-    return const_cast<ManagedEsp32*>(this)->client_.datastream<T>(key).value();
-  }
-  template <typename T>
-  flova::WriteResult flovaReport(const char* key, const T& value,
-                                 flova::Origin origin = flova::Origin::SensorRead) {
-    return client_.datastream<T>(key).report(value, origin);
-  }
-  template <typename T>
-  FlovaDatastream<T, Facade> stream(const char* key) {
-    return FlovaDatastream<T, Facade>(static_cast<Facade&>(*this), key);
-  }
-  template <typename T>
-  bool flovaOnWrite(const char* key, flova::ValueType valueType,
-                    FlovaDatastreamBinding<T>& binding) {
-    (void)valueType;
-    return binding.attach(client_.datastream<T>(key));
-  }
-  template <typename T>
-  bool flovaMode(const char* key, flova::Mode value) {
-    return client_.datastream<T>(key).tryMode(value);
-  }
-  template <typename T>
-  bool flovaOffline(const char* key, flova::OfflinePolicy value) {
-    return client_.datastream<T>(key).tryOffline(value);
-  }
-  template <typename T>
-  bool flovaRetention(const char* key, const flova::HistoryRetentionPolicy& value) {
-    return client_.datastream<T>(key).tryRetention(value);
-  }
-  template <typename T>
-  bool flovaPersist(const char* key, flova::PersistencePolicy value, uint32_t intervalMs = 1000) {
-    return client_.datastream<T>(key).tryPersist(value, intervalMs);
-  }
+  flova::Datastream<T> stream(const char* key) { return client_.stream<T>(key); }
+
   FlovaProvisioningResponse provision(const flova::ProvisioningHandoff& input) {
     return client_.provision(input);
   }
@@ -180,7 +146,11 @@ class ManagedEsp32 {
   ArduinoFlovaClock clock_;
   ArduinoFlovaLogger logger_;
   ArduinoFlovaManualHardware hardware_;
+#if FLOVA_ENABLE_SOFTAP
   FlovaEsp32ProvisioningWithWifiRecovery provisioning_;
+#else
+  FlovaProvisioningAdapter provisioning_;
+#endif
   FlovaEsp32StoredNetwork network_;
   ArduinoFlovaUtcBootstrap<WiFiUDP> tlsClock_;
   FlovaEsp32Identity identity_;

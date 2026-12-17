@@ -1,3 +1,4 @@
+#define FLOVA_ENABLE_SOFTAP 1
 #include <Arduino.h>
 #include <FlovaSDK.h>
 
@@ -12,15 +13,17 @@ constexpr uint8_t LED_PIN = LED_BUILTIN;
 constexpr uint8_t LED_ON = LOW, LED_OFF = HIGH;
 FlovaEsp8266 device;
 #endif
-auto led = FLOVA_DATASTREAM(device, bool, "led");
+auto led = device.stream<bool>("led");
 
 void setup() {
   Serial.begin(115200);
   pinMode(LED_PIN, OUTPUT);
   digitalWrite(LED_PIN, LED_OFF);
-  FLOVA_ON_WRITE(led, [](bool enabled) {
+  led.onWrite([](bool enabled) {
     digitalWrite(LED_PIN, enabled ? LED_ON : LED_OFF);
   });
+  device.onConnected([] { Serial.println("Flova ready"); });
+  device.onDisconnected([] { Serial.println("Flova offline; reconnecting"); });
   if (!device.begin()) {
     Serial.print("Startup failed: ");
     Serial.println(device.lastError());
@@ -29,10 +32,5 @@ void setup() {
 
 void loop() {
   device.run();
-  static bool wasReady = false;
-  if (device.ready() != wasReady) {
-    wasReady = device.ready();
-    Serial.println(wasReady ? "Flova ready" : "Flova offline; reconnecting");
-  }
   yield();
 }

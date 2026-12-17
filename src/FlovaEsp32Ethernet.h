@@ -27,7 +27,7 @@ class FlovaEsp32Ethernet final {
 
   bool begin() {
     if (!FLOVA_DEVICE_TEMPLATE_ID[0] || !FLOVA_DEVICE_PROVISION_TOKEN[0] ||
-        strncmp(FLOVA_DEVICE_LINK_URL, "mqtts://", 8) != 0 ||
+        strncmp(FLOVA_DEVICE_LINK_URL, "tls://", 6) != 0 ||
         !ETH.begin(phyAddress_, power_, mdc_, mdio_, ETH_PHY_LAN8720,
                    clockMode_))
       return false;
@@ -50,6 +50,13 @@ class FlovaEsp32Ethernet final {
   bool logEvent(const char* code, const char* message = "") {
     return client_.logEvent(code, message);
   }
+  using State = FlovaClient::State;
+  State state() const { return client_.state(); }
+  void onConnected(void (*fn)()) { client_.onConnected(fn); }
+  void onDisconnected(void (*fn)()) { client_.onDisconnected(fn); }
+  void onStateChange(void (*fn)(State)) { client_.onStateChange(fn); }
+  void onError(void (*fn)(const char*)) { client_.onError(fn); }
+  const flova::Diagnostics& diagnostics() const { return client_.diagnostics(); }
   FlovaLifecycle lifecycle() const { return client_.lifecycle(); }
   bool connected() const { return client_.connected(); }
   bool ready() const { return client_.ready(); }

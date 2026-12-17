@@ -14,10 +14,16 @@
 
 class FlovaEsp32Storage : public flova::Storage {
  public:
+  void useBluetoothStorage() { if (!ready_) namespace_ = "flova-ble-v2"; }
   bool begin() override {
     if (ready_) return true;
-    ready_ = preferences_.begin("flova", false);
+    ready_ = preferences_.begin(namespace_, false);
     return ready_;
+  }
+  size_t recordSize(const char* key) override {
+    char physical[16] = {};
+    return ready_ && flova::makeNvsStorageKey(key, physical, sizeof(physical)) &&
+           preferences_.isKey(physical) ? preferences_.getBytesLength(physical) : 0;
   }
   bool read(const char* key, void* output, size_t size) override {
     char physical[16] = {};
@@ -53,6 +59,7 @@ class FlovaEsp32Storage : public flova::Storage {
  private:
   static const size_t kMaximumRecordBytes = 16384;
   Preferences preferences_;
+  const char* namespace_ = "flova";
   bool ready_ = false;
 };
 
@@ -65,6 +72,12 @@ class FlovaEsp32StoredNetwork final : public FlovaWifiNetworkRuntime {
  public:
   explicit FlovaEsp32StoredNetwork(FlovaEsp32Storage& storage)
       : storage_(storage) {}
+
+  void recoverStation(bool reset) {
+    if (WiFi.getMode() & WIFI_MODE_AP) return;
+    WiFi.disconnect(reset, false);
+    begin();
+  }
 
   bool begin() override {
     if (!flova::restoreWifiRecovery(storage_)) return false;
@@ -107,6 +120,11 @@ class FlovaEsp32StoredNetwork final : public FlovaWifiNetworkRuntime {
 
 class FlovaEsp32PlatformNetwork final : public FlovaNetworkRuntime {
  public:
+  void recoverStation(bool reset) {
+    if (WiFi.getMode() & WIFI_MODE_AP) return;
+    WiFi.disconnect(reset, false);
+    begin();
+  }
   bool begin() override {
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);

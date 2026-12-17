@@ -1,10 +1,6 @@
 #pragma once
 
-// Optional, build-time metadata embedded in release images. The Console uses
-// this tag to identify a binary without asking operators for board internals.
-// Custom applications can omit FLOVA_OTA_METADATA_ENABLED and use the
-// advanced upload fallback instead.
-
+// Embed the target and version so upload tools can identify a firmware image.
 #if defined(FLOVA_OTA_METADATA_ENABLED)
 #ifndef FLOVA_FIRMWARE_TARGET
 #error "FLOVA_FIRMWARE_TARGET is required when OTA metadata is enabled"

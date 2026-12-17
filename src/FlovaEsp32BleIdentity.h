@@ -5,26 +5,114 @@
 #include <mbedtls/md.h>
 #include <mbedtls/platform_util.h>
 
-// Provision only over a physically attached serial port. Never print keys.
+#include <mbedtls/ecdh.h>
+#include <mbedtls/sha256.h>
+#include <bootloader_random.h>
+
 class FlovaEsp32BleIdentity {
  public:
   char setup[33] = {};
   char control[33] = {};
   char tag[13] = {};
 
-  bool begin() {
-    Serial.begin(115200);
+  // Runtime-only builds must never generate a pairing identity or open enrollment.
+  bool resume(bool controlEnabled) {
     if (!store_.begin("flova-ble", false)) return false;
-    ready_ = store_.getBytesLength("root") == sizeof(root_) &&
-             store_.getBytes("root", root_, sizeof(root_)) == sizeof(root_) &&
-             derive("setup", setup, 16) && derive("control", control, 16) &&
-             derive("discovery", tag, 6);
-    return ready_;
+    if (!controlEnabled || !store_.isKey("root")) return true;
+    return store_.getBytes("root", root_, sizeof(root_)) == sizeof(root_) &&
+           derive("control", control, 16);
   }
 
-  // Prove possession of the installed root for this specific provisioning token.
+  bool begin(int ledPin, bool (*allowEnrollment)()) {
+    if (!store_.begin("flova-ble", false)) return false;
+    if (store_.isKey("root")) {
+      return store_.getBytes("root", root_, sizeof(root_)) == sizeof(root_) &&
+             derive("setup", setup, 16) && derive("control", control, 16) &&
+             derive("discovery", tag, 6);
+    }
+    if (ledPin >= 0 && !GPIO_IS_VALID_OUTPUT_GPIO(ledPin)) return false;
+    pairing_ = true;
+    allowEnrollment_ = allowEnrollment;
+    pin_ = ledPin;
+    if (pin_ >= 0) pinMode(pin_, OUTPUT);
+    // Called before the provisioning adapter starts Wi-Fi or Bluetooth.
+    uint8_t randomTag[6];
+    bootloader_random_enable();
+    esp_fill_random(randomTag, sizeof(randomTag));
+    const bool identityReady = ensurePrivateKey();
+    bootloader_random_disable();
+    if (!identityReady) return false;
+    hex(randomTag, sizeof(randomTag), tag);
+    tag[0] = 'N';  // New board; enrolled tags are entirely hexadecimal.
+    return true;
+  }
+
+  bool invalidateOfflineAccess() {
+    // A legacy root must survive until its existing transfer protocol completes.
+    if (!store_.isKey("private")) return true;
+    if (store_.isKey("root") && !store_.remove("root")) return false;
+    mbedtls_platform_zeroize(root_, sizeof(root_));
+    mbedtls_platform_zeroize(control, sizeof(control));
+    return true;
+  }
+
+  bool automatic() { return pairing() || store_.isKey("private"); }
+  bool pairing() const { return pairing_; }
+  bool allowPortalClaim() const {
+    return pairing_ && (!allowEnrollment_ || allowEnrollment_());
+  }
+
+  void poll() {
+    if (!pairing() || pin_ < 0) return;
+    const uint32_t now = millis();
+    const uint32_t elapsed = now - failedAt_;
+    const bool on = failed_ && elapsed < 900 ? elapsed % 300 < 150
+                                             : (now / (connecting_ ? 125 : 750)) % 2;
+    digitalWrite(pin_, on ? HIGH : LOW);
+  }
+
+  void wifiAttempt(bool failed) {
+    failedAt_ = millis();
+    failed_ = failed;
+    connecting_ = !failed;
+  }
+
+  // E2 || uncompressed P-256 public key || session token, over Security 1.
+  bool enroll(uint32_t session, const uint8_t* input, size_t size, char* response, size_t capacity) {
+    if (!pairing() || size != 110 || input[2] != 4) return false;
+    if (allowEnrollment_ && !allowEnrollment_()) return false;
+    session_ = session;
+    pending_ = false;
+    char hw[19];
+    snprintf(hw, sizeof(hw), "esp32-%012llx", ESP.getEfuseMac());
+    memcpy(token_, input + 67, 43);
+    if (strlen(token_) != 43) return false;
+    if (!exchange(input + 2)) return false;
+    char purpose[80], proof[65];
+    snprintf(purpose, sizeof(purpose), "bind:%s:%s", hw, token_);
+    if (!derive(purpose, proof, 32)) return false;
+    const int written = snprintf(response, capacity,
+        R"({"hardware_id":"%s","public_key":"%s","proof":"%s"})", hw, public_, proof);
+    pending_ = written > 0 && size_t(written) < capacity;
+    return pending_;
+  }
+
+  bool acceptsHandoff(uint32_t session, const char* token) const {
+    return !pairing() || (session == session_ && accepts(token));
+  }
+
+  bool accepts(const char* token) const {
+    return !pairing() || (pending_ && !strcmp(token_, token));
+  }
+
   bool linkSecret(const char* token, char (&output)[flova::kSecretTextBytes]) {
-    if (!ready_ || strlen(token) != 43) return false;
+    if (strlen(token) != 43 || !accepts(token)) return false;
+    if (pairing()) {
+      if (!derive("control", control, 16) ||
+          store_.putBytes("root", root_, sizeof(root_)) != sizeof(root_)) return false;
+      if (pin_ >= 0) digitalWrite(pin_, LOW);
+      pairing_ = false;
+    }
     char purpose[49];
     snprintf(purpose, sizeof(purpose), "link:%s", token);
     uint8_t bytes[32] = {};
@@ -33,36 +121,89 @@ class FlovaEsp32BleIdentity {
     return ok;
   }
 
-  void poll() {
-    for (int i = 0; i < 96 && Serial.available(); ++i) {
-      int c = Serial.read();
-      if (c == '\r') continue;
-      if (c == '\n') {
-        if (length_ < sizeof(line_)) {
-          line_[length_] = 0;
-          command();
-        }
-        mbedtls_platform_zeroize(line_, sizeof(line_));
-        length_ = 0;
-      } else if (length_ < sizeof(line_)) {
-        line_[length_++] = static_cast<char>(c);
-      }
-    }
-  }
-
  private:
   Preferences store_;
+  bool pairing_ = false;
+  bool (*allowEnrollment_)() = nullptr;
+  uint32_t session_ = 0;
+  volatile bool connecting_ = false, failed_ = false;
+  volatile uint32_t failedAt_ = 0;
+  int pin_ = -1;
+  bool pending_ = false;
+  char token_[44] = {};
+  char public_[131] = {};
   uint8_t root_[32] = {};
-  bool ready_ = false;
-  char line_[96] = {};
-  size_t length_ = 0;
+
+  static void hex(const uint8_t* bytes, size_t n, char* out) {
+    for (size_t i=0; i<n; ++i) snprintf(out + 2*i, 3, "%02x", bytes[i]);
+  }
+
+  static int randomBytes(void*, unsigned char* out, size_t n) {
+    esp_fill_random(out, n);
+    return 0;
+  }
+
+  bool ensurePrivateKey() {
+    if (store_.isKey("private")) return store_.getBytesLength("private") == 32;
+    mbedtls_ecp_group group;
+    mbedtls_mpi key;
+    mbedtls_ecp_group_init(&group);
+    mbedtls_mpi_init(&key);
+    uint8_t scalar[32] = {};
+    const bool ok = !mbedtls_ecp_group_load(&group, MBEDTLS_ECP_DP_SECP256R1) &&
+        !mbedtls_ecp_gen_privkey(&group, &key, randomBytes, nullptr) &&
+        !mbedtls_mpi_write_binary(&key, scalar, sizeof(scalar)) &&
+        store_.putBytes("private", scalar, sizeof(scalar)) == sizeof(scalar);
+    mbedtls_platform_zeroize(scalar, sizeof(scalar));
+    mbedtls_mpi_free(&key);
+    mbedtls_ecp_group_free(&group);
+    return ok;
+  }
+
+  // The persistent private scalar never leaves NVS. Radio entropy is active here.
+  bool exchange(const uint8_t* peer) {
+    mbedtls_ecp_group group;
+    mbedtls_ecp_point remote, local;
+    mbedtls_mpi key, secret;
+    mbedtls_ecp_group_init(&group);
+    mbedtls_ecp_point_init(&remote);
+    mbedtls_ecp_point_init(&local);
+    mbedtls_mpi_init(&key);
+    mbedtls_mpi_init(&secret);
+    uint8_t scalar[32] = {}, encoded[65];
+    size_t n = 0;
+    bool ok = false;
+    do {
+      if (mbedtls_ecp_group_load(&group, MBEDTLS_ECP_DP_SECP256R1) ||
+          mbedtls_ecp_point_read_binary(&group, &remote, peer, 65) ||
+          mbedtls_ecp_check_pubkey(&group, &remote)) break;
+      if (store_.getBytes("private", scalar, 32) != 32 ||
+          mbedtls_mpi_read_binary(&key, scalar, 32) ||
+          mbedtls_ecp_check_privkey(&group, &key) ||
+          mbedtls_ecp_mul(&group, &local, &key, &group.G, randomBytes, nullptr)) break;
+      if (mbedtls_ecp_point_write_binary(&group, &local, MBEDTLS_ECP_PF_UNCOMPRESSED,
+                                         &n, encoded, sizeof(encoded)) || n != 65 ||
+          mbedtls_ecdh_compute_shared(&group, &secret, &remote, &key, randomBytes, nullptr) ||
+          mbedtls_mpi_write_binary(&secret, scalar, 32) ||
+          mbedtls_sha256_ret(scalar, 32, root_, 0)) break;
+      hex(encoded, n, public_);
+      ok = true;
+    } while (false);
+    mbedtls_platform_zeroize(scalar, sizeof(scalar));
+    mbedtls_mpi_free(&key);
+    mbedtls_mpi_free(&secret);
+    mbedtls_ecp_point_free(&local);
+    mbedtls_ecp_point_free(&remote);
+    mbedtls_ecp_group_free(&group);
+    return ok;
+  }
 
   bool expand(const char* purpose, uint8_t (&bytes)[32]) {
     const char salt[] = "flova-ble-v1";
     // RFC 5869 extract and single-block expand (ESP32 Arduino omits mbedtls_hkdf).
     const auto* md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
     uint8_t prk[32] = {};
-    uint8_t info[49] = {};
+    uint8_t info[81] = {};
     const size_t length = strlen(purpose);
     if (!md || length >= sizeof(info)) return false;
     memcpy(info, purpose, length);
@@ -82,23 +223,4 @@ class FlovaEsp32BleIdentity {
     return true;
   }
 
-  void command() {
-    if (!strcmp(line_, "FLV1 INFO")) {
-      Serial.printf("FLV1 INFO esp32-%012llx %s\n", ESP.getEfuseMac(), ready_ ? tag : "-");
-    } else if (ready_ && length_ == 43 && !strncmp(line_, "FLV1 CHECK ", 11)) {
-      char proof[65] = {};
-      if (derive(line_ + 5, proof, 32)) Serial.printf("FLV1 PROOF %s\n", proof);
-    } else if (!ready_ && length_ == 73 && !strncmp(line_, "FLV1 PUT ", 9)) {
-      if (strspn(line_ + 9, "0123456789abcdef") != 64) return;
-      for (size_t i = 0; i < sizeof(root_); ++i) {
-        char pair[] = {line_[9+2*i], line_[10+2*i], 0};
-        root_[i] = static_cast<uint8_t>(strtoul(pair, nullptr, 16));
-      }
-      if (!store_.isKey("root") && store_.putBytes("root", root_, sizeof(root_)) == sizeof(root_)) {
-        Serial.println("FLV1 SAVED");
-        Serial.flush();
-        ESP.restart();
-      }
-    }
-  }
 };

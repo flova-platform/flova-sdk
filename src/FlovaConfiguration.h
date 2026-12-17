@@ -5,9 +5,7 @@
 
 namespace flova {
 
-// Device credentials are local storage metadata.  The Engine configuration is
-// never serialized here: CONFIG_BEGIN/RECORD/END is decoded into one bounded
-// record and committed through the A/B installer.
+// Device credentials and provisioning state are stored separately from settings.
 static const size_t kDeviceIdBytes = 97;
 static const size_t kLinkUrlBytes = 193;
 static const size_t kSecretTextBytes = 65;
@@ -110,9 +108,21 @@ inline ProvisioningBootMode provisioningBootMode(bool hasCredentials,
                            : ProvisioningBootMode::Bootstrap;
 }
 
+// Only the known hosted broker has an unambiguous successor. Never send
+// another deployment's credentials to the hosted service.
+inline const char* nativeLinkUrl(const char* url) {
+  if (!strncmp(url, "mqtts://mqtt.flova.ir:8883", kLinkUrlBytes) ||
+      !strncmp(url, "mqtts://mqtt.flova.ir", kLinkUrlBytes))
+    return "tls://device.flova.ir:9444";
+  if (!strncmp(url, "mqtts://mqtt.flova-cloud.xyz:8883", kLinkUrlBytes) ||
+      !strncmp(url, "mqtts://mqtt.flova-cloud.xyz", kLinkUrlBytes))
+    return "tls://device.flova-cloud.xyz:9444";
+  return url;
+}
+
 inline bool configurationValid(const DeviceConfiguration& config) {
   return config.deviceId[0] &&
-          strncmp(config.linkUrl, "mqtts://", 8) == 0 && config.linkSecret[0];
+          strncmp(nativeLinkUrl(config.linkUrl), "tls://", 6) == 0 && config.linkSecret[0];
 }
 
 inline uint32_t provisioningChecksum(const ProvisioningState& handoff) {
@@ -127,7 +137,7 @@ inline uint32_t provisioningChecksum(const ProvisioningState& handoff) {
 
 inline bool provisioningValid(const ProvisioningState& handoff) {
   return handoff.token[0] && handoff.linkSecret[0] &&
-          strncmp(handoff.linkUrl, "mqtts://", 8) == 0;
+          strncmp(nativeLinkUrl(handoff.linkUrl), "tls://", 6) == 0;
 }
 
 inline void makeProvisioningImage(const ProvisioningState& handoff,

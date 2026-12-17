@@ -77,9 +77,16 @@ class FlovaEsp8266ProvisioningBase : public FlovaProvisioningAdapter {
     WiFi.mode(WIFI_AP);
     WiFi.softAPConfig(IPAddress(192, 168, 4, 1), IPAddress(192, 168, 4, 1),
                       IPAddress(255, 255, 255, 0));
-    char ssid[32] = {};
+    char ssid[33] = {};
+#ifdef FLOVA_SOFTAP_NAME
+    static_assert(sizeof(FLOVA_SOFTAP_NAME) > 1 && sizeof(FLOVA_SOFTAP_NAME) <= 14,
+                  "FLOVA_SOFTAP_NAME must be 1 to 13 UTF-8 bytes");
+    FLOVA_FORMAT(ssid, sizeof(ssid), "Flova-Setup-%s-%06lx",
+             FLOVA_SOFTAP_NAME, static_cast<unsigned long>(ESP.getChipId()) & 0xffffffUL);
+#else
     FLOVA_FORMAT(ssid, sizeof(ssid), "Flova-Setup-%06lx",
              static_cast<unsigned long>(ESP.getChipId()));
+#endif
     if (!WiFi.softAP(ssid, setupPassword_, 1, false, 4)) { stopProvisioning(); return false; }
     setup_->server.begin();
     provisioning_ = true;

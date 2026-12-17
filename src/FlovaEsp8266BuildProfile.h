@@ -2,9 +2,6 @@
 
 #include <FlovaEsp8266FlashLog.h>
 
-#ifndef FLOVA_STREAM_DESCRIPTORS_IN_STORAGE
-#define FLOVA_STREAM_DESCRIPTORS_IN_STORAGE 1
-#endif
 #define FLOVA_BOARD_NAME "ESP8266"
 
 #if (defined(MMU_ICACHE_SIZE) && MMU_ICACHE_SIZE != 0x8000) || \
@@ -21,20 +18,11 @@
 // Board defaults keep the portable runtime explicitly bounded for ESP8266
 // heap constraints. An application may define any value before including a
 // Flova header.
+#ifndef FLOVA_PROVISIONING_V1_FIELD_BYTES
+#define FLOVA_PROVISIONING_V1_FIELD_BYTES 48
+#endif
 #ifndef FLOVA_DATASTREAM_CAPACITY
 #define FLOVA_DATASTREAM_CAPACITY 4
-#endif
-#ifndef FLOVA_PARAMETER_CAPACITY
-#define FLOVA_PARAMETER_CAPACITY 0
-#endif
-#ifndef FLOVA_MAX_ACTIVE_DATASTREAMS_LIMIT
-#define FLOVA_MAX_ACTIVE_DATASTREAMS_LIMIT 4
-#endif
-#ifndef FLOVA_TEXT_CAPACITY
-#define FLOVA_TEXT_CAPACITY 48
-#endif
-#ifndef FLOVA_HISTORY_CAPACITY
-#define FLOVA_HISTORY_CAPACITY 4
 #endif
 #ifndef FLOVA_COMMAND_DEDUP_CAPACITY
 #define FLOVA_COMMAND_DEDUP_CAPACITY 4

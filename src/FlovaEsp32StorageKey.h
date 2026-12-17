@@ -40,6 +40,8 @@ inline bool makeNvsStorageKey(const char* logical, char* output,
   };
   static const FixedKey fixed[] = {
       {"config", "cfg"},
+      {"settings", "st"},
+      {"recovery_lock", "rl"},
       {"prov_pending", "pp"},
       {"prov_error", "pe"},
       {"cfg_rejected", "cr"},

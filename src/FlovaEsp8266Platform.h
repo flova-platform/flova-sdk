@@ -1,12 +1,19 @@
 #pragma once
 
+#include <FlovaFeatures.h>
+
+#if FLOVA_ENABLE_OTA
 #include <FlovaEsp8266OtaWriter.h>
 
+#endif
 #include <FlovaFlashLog.h>
 
 #include <Arduino.h>
+#include <ESP8266WiFi.h>
+#if FLOVA_ENABLE_OTA
 #include <ESP8266HTTPClient.h>
 #include <Updater.h>
+#endif
 #include <WiFiClientSecureBearSSL.h>
 #include <bearssl/bearssl_hash.h>
 #include <lwip/dns.h>
@@ -74,12 +81,23 @@ class FlovaEsp8266Platform final : public FlovaArduinoPlatform {
       // no polling facade can make its cryptographic work nonblocking.
       const uint32_t started = millis();
       bool connected = false;
+      IPAddress address;
+      // Resolve explicitly to distinguish a stalled resolver from a server
+      // failure. BearSSL still connects by name for SNI and hostname checks.
+      if (!WiFi.hostByName(linkHost_, address, 5000)) {
+        linkError_ = "link_dns_failed";
+        closeLink();
+        return FlovaLinkOpenStatus::Failed;
+      }
       connected = client_->connect(linkHost_, linkPort_);
 #if FLOVA_LOGGING_ENABLED && FLOVA_LOG_LEVEL >= FLOVA_LOG_LEVEL_DEBUG
       logLinkHeap(connected ? "TLS open" : "TLS failed");
 #endif
       if (!connected) {
-        linkError_ = "link_tls_failed";
+        const int code = client_->getLastSSLError();
+        resourceUnavailable_ = code == -1000;
+        linkError_ = resourceUnavailable_ ? "insufficient_tls_heap" :
+                     code == 0 ? "link_tcp_failed" : "link_tls_failed";
         flova::logLinkTlsFailure(*client_);
         FLOVA_SERIAL_PRINTF_DEBUG("[flova] Link open elapsed_ms=%lu\n",
                       static_cast<unsigned long>(millis() - started));
@@ -137,6 +155,7 @@ class FlovaEsp8266Platform final : public FlovaArduinoPlatform {
     return true;
   }
 
+#if FLOVA_ENABLE_OTA
   uint32_t otaMaxImageBytes() const override { return ESP.getFreeSketchSpace(); }
   FlovaOtaStrategy otaStrategy() const override { return FlovaOtaStrategy::Ab; }
   const char* otaBootLayoutVersion() const override { return "esp8266-staged-copy"; }
@@ -220,6 +239,7 @@ class FlovaEsp8266Platform final : public FlovaArduinoPlatform {
                             : flova::OtaInstallResult::FlashFailed;
   }
 
+#endif
  private:
 #if FLOVA_LOGGING_ENABLED && FLOVA_LOG_LEVEL >= FLOVA_LOG_LEVEL_DEBUG
   uint32_t minHeap_ = UINT32_MAX;
@@ -242,6 +262,7 @@ class FlovaEsp8266Platform final : public FlovaArduinoPlatform {
     writeOffset_ = 0;
   }
 
+#if FLOVA_ENABLE_OTA
   static bool hashMatches(const uint8_t* bytes, size_t length,
                           const char* expected) {
     static const char digits[] = "0123456789abcdef";
@@ -253,6 +274,7 @@ class FlovaEsp8266Platform final : public FlovaArduinoPlatform {
     return true;
   }
 
+#endif
   BearSSL::WiFiClientSecure* client_ = nullptr;
   BearSSL::X509List* trustAnchors_ = nullptr;
   bool open_ = false;

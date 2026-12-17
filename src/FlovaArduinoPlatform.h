@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <FlovaFeatures.h>
 #include <FlovaLinkStream.h>
 #include <FlovaFlashLog.h>
 
@@ -15,7 +16,7 @@ enum class FlovaLinkOpenStatus : uint8_t {
 };
 
 // Board policy for the bounded Arduino Device Link core. The core owns the
-// protocol queues and WebSocket parser; a board owns the concrete client,
+// protocol queues and TCP stream parser; a board owns the concrete client,
 // TLS/resource setup, non-blocking write behavior, and OTA implementation.
 class FlovaArduinoPlatform : public FlovaLinkStream {
  public:
@@ -49,7 +50,7 @@ class FlovaArduinoPlatform : public FlovaLinkStream {
   virtual bool confirmOtaBoot() { return false; }
   virtual bool rollbackOtaBoot() { return false; }
   virtual flova::OtaInstallResult installOta(
-      const FlovaLinkOtaOffer&) = 0;
+      const FlovaLinkOtaOffer&) { return flova::OtaInstallResult::ResourceUnavailable; }
   virtual bool beginOtaInstall(const FlovaLinkOtaOffer&) { return false; }
   virtual bool otaInstallInProgress() const { return false; }
   virtual bool takeOtaInstallResult(flova::OtaInstallResult&) { return false; }

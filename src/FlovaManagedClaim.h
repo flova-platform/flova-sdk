@@ -62,7 +62,7 @@ struct ManagedClaim {
   }
 
   static Failure classify(const char* error) {
-    if (error && (strstr(error, "cbor") || strncmp(error, "configuration_", 14) == 0))
+    if (error && (strstr(error, "invalid_payload") || strncmp(error, "configuration_", 14) == 0))
       return Failure::Stop;
     return provisioningFailureNeedsSetup(error) ? Failure::FreshSetup : Failure::Retry;
   }

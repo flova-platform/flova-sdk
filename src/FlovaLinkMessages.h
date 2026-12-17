@@ -5,22 +5,16 @@
 #include <string.h>
 
 #include "FlovaBuildConfig.h"
-#include "FlovaConfigurationRuntime.h"
 #include "FlovaDatastreamId.h"
 
-// Internal wire-record transport used by the Arduino codec implementation.
-// Public applications implement flova::Link from FlovaDevice.h instead.
-// The SDK deliberately exposes domain records, never a route or serialized
-// payload.  A platform Link implementation owns CBOR and the outer frame.
-static const size_t FLOVA_LINK_TEXT_BYTES = FLOVA_TEXT_CAPACITY;
+// Internal Link records. Board ports implement flova::Link in FlovaDevice.h.
+static const size_t FLOVA_LINK_CODE_BYTES = 49;
 static const size_t FLOVA_LINK_OTA_URL_BYTES = 257;
 static const size_t FLOVA_LINK_OTA_SHA256_BYTES = 65;
 static const size_t FLOVA_LINK_OTA_VERSION_BYTES = 33;
 static const size_t FLOVA_LINK_OTA_TARGET_BYTES = 33;
-static const size_t FLOVA_LINK_RECORD_BYTES = 448;
-// Four worst-case bounded text scalar items fit under the 500-byte payload
-// limit after deterministic-CBOR array overhead. The encoder still enforces
-// the final 512-byte frame invariant.
+// The count and byte limits are independent. Long keys and values can fill
+// the 500-byte payload before the fourth reading.
 static const uint8_t FLOVA_LINK_MAX_STATE_READINGS = 4;
 
 struct FlovaLinkLifecycleReport {
@@ -49,10 +43,6 @@ enum class FlovaLinkMessageType : uint8_t {
   Acknowledgement,
   Rejection,
   Heartbeat,
-  ConfigurationBegin,
-  ConfigurationRecord,
-  ConfigurationEnd,
-  ConfigurationReport,
   BootstrapCommitted,
   OtaOffer,
   OtaReport,
@@ -62,12 +52,11 @@ enum class FlovaLinkMessageType : uint8_t {
 };
 
 enum class FlovaLinkResultStatus : uint8_t { Ok = 0, Accepted = 1, Duplicate = 2, Error = 3, Rejected = 4 };
-enum class FlovaLinkConfigurationPhase : uint8_t { Begin, Record, End };
 enum class FlovaOtaStrategy : uint8_t { None = 0, Ab = 1, AbRecovery = 2 };
 enum class FlovaOtaBootState : uint8_t { Stable = 0, Candidate = 1, RolledBack = 2 };
-// Stable CBOR scalar discriminator. The transport encodes this as the first
+// Stable binary scalar discriminator. The transport encodes this as the first
 // item of a fixed array; text is the only variable-size alternative and is
-// bounded by the schema-derived storage below.
+// borrowed from the frame or owning value until synchronous dispatch ends.
 enum class FlovaLinkValueKind : uint8_t { Bool = 0, Int64 = 1, Float32 = 2, Float64 = 3, Text = 4 };
 
 struct FlovaLinkId {
@@ -82,7 +71,7 @@ struct FlovaLinkValue {
     int64_t integer;
     float float32;
     double float64;
-    char text[FLOVA_LINK_TEXT_BYTES];
+    struct { const char* bytes; size_t length; } text;
   } data;
 };
 
@@ -107,9 +96,6 @@ struct FlovaLinkCommand {
   // Zero means no expiry protection. A non-zero deadline requires a valid UTC
   // clock and is rejected before the application write handler is called.
   uint64_t expiresAtUtcMs;
-#if FLOVA_OFFLINE_GUARDRAIL_CAPACITY
-  uint64_t guardrailLatch;
-#endif
   union {
     FlovaLinkValue value;
     char unresolvedKey[FLOVA_MAX_DATASTREAM_KEY_LENGTH + 1];
@@ -128,51 +114,13 @@ struct FlovaLinkCommandResult {
     FlovaLinkValue value;
     char unresolvedKey[FLOVA_MAX_DATASTREAM_KEY_LENGTH + 1];
   };
-  char errorCode[FLOVA_LINK_TEXT_BYTES];
+  char errorCode[FLOVA_LINK_CODE_BYTES];
 };
 
 struct FlovaLinkAcknowledgement {
   uint64_t acknowledgedMessageId;
   uint32_t retryAfterMs;
-  char reasonCode[FLOVA_LINK_TEXT_BYTES];
-};
-
-// CONFIG_* is intentionally a single fixed decoded record.  Implementations
-// must persist/verify it before acknowledging it and may not assemble a full
-// configuration document in RAM.
-struct FlovaLinkConfigurationRecord {
-  uint64_t messageId;
-  uint32_t generation;
-  uint32_t sequence; // Changed sequence in a delta BEGIN.
-  uint32_t baseGeneration; // Zero for a full transfer.
-  uint32_t recordCount;
-  uint16_t schemaVersion;
-  uint16_t maximumRecordBytes;
-  uint8_t checksum[32];
-  FlovaLinkConfigurationPhase phase;
-  uint8_t recordType;
-  uint16_t recordLength;
-  uint8_t record[FLOVA_LINK_RECORD_BYTES];
-};
-
-struct FlovaLinkConfigurationReport {
-  uint64_t messageId;
-  FlovaLinkId commandId;
-  uint32_t generation;
-  uint32_t sequence;
-  uint8_t checksum[32];
-  FlovaLinkResultStatus status;
-  char errorCode[FLOVA_LINK_TEXT_BYTES];
-};
-
-// Post-boot proof that a complete, verified configuration generation was
-// restored into the runtime. This is deliberately separate from CONFIG_ACK:
-// an ACK only proves that one transfer frame was durably handled.
-struct FlovaLinkConfigurationState {
-  uint64_t messageId;
-  uint32_t generation;
-  uint8_t checksum[32];
-  FlovaLinkResultStatus status;
+  char reasonCode[FLOVA_LINK_CODE_BYTES];
 };
 
 struct FlovaLinkBootstrapCommitted {
@@ -203,7 +151,7 @@ struct FlovaLinkOtaReport {
   uint64_t messageId;
   FlovaLinkId installId;
   FlovaLinkResultStatus status;
-  char errorCode[FLOVA_LINK_TEXT_BYTES];
+  char errorCode[FLOVA_LINK_CODE_BYTES];
 };
 
 struct FlovaLinkHeartbeat {
@@ -223,7 +171,7 @@ struct FlovaLinkHeartbeat {
   bool otaRollbackCapable;
   char otaBootLayoutVersion[FLOVA_LINK_OTA_TARGET_BYTES];
   FlovaOtaBootState otaBootState;
-  char otaRollbackReason[FLOVA_LINK_TEXT_BYTES];
+  char otaRollbackReason[FLOVA_LINK_CODE_BYTES];
 };
 
 struct FlovaLinkTimeRequest {
@@ -242,7 +190,6 @@ struct FlovaLinkInboundMessage {
   union {
     FlovaLinkCommand command;
     FlovaLinkAcknowledgement acknowledgement;
-    FlovaLinkConfigurationRecord configuration;
     FlovaLinkBootstrapCommitted bootstrapCommitted;
     FlovaLinkOtaOffer otaOffer;
     FlovaLinkTimeResponse timeResponse;

@@ -12,7 +12,7 @@
 #include <FlovaWifiProvisioning.h>
 #include <FlovaEsp32Services.h>
 
-template <bool WifiRecoveryEnabled>
+template <bool WifiRecoveryEnabled, bool SharedStation = false>
 class FlovaEsp32ProvisioningBase : public FlovaProvisioningAdapter {
  public:
   explicit FlovaEsp32ProvisioningBase(FlovaEsp32Storage& storage,
@@ -70,12 +70,23 @@ class FlovaEsp32ProvisioningBase : public FlovaProvisioningAdapter {
     }
     setup_->server.on("/status", HTTP_GET, [this]() { handleStatus(); });
     setup_->server.on("/provision", HTTP_POST, [this]() { handleProvision(); });
-    WiFi.persistent(false);
-    WiFi.disconnect(false, false);
-    WiFi.mode(WIFI_AP);
-    char ssid[32] = {};
+    if (SharedStation) {
+      if (!WiFi.mode(WIFI_AP_STA)) { stopProvisioning(); return false; }
+    } else {
+      WiFi.persistent(false);
+      WiFi.disconnect(false, false);
+      WiFi.mode(WIFI_AP);
+    }
+    char ssid[33] = {};
+#ifdef FLOVA_SOFTAP_NAME
+    static_assert(sizeof(FLOVA_SOFTAP_NAME) > 1 && sizeof(FLOVA_SOFTAP_NAME) <= 14,
+                  "FLOVA_SOFTAP_NAME must be 1 to 13 UTF-8 bytes");
+    snprintf(ssid, sizeof(ssid), "Flova-Setup-%s-%06lx",
+             FLOVA_SOFTAP_NAME, static_cast<unsigned long>(ESP.getEfuseMac() >> 24) & 0xffffffUL);
+#else
     snprintf(ssid, sizeof(ssid), "Flova-Setup-%08lx",
              static_cast<unsigned long>(ESP.getEfuseMac()));
+#endif
     if (!WiFi.softAP(ssid, setupPassword_)) { stopProvisioning(); return false; }
     setup_->server.begin();
     provisioning_ = true;
@@ -124,6 +135,10 @@ class FlovaEsp32ProvisioningBase : public FlovaProvisioningAdapter {
   }
 
   void handleProvision() {
+    if (SharedStation && setup_->server.client().localIP() != WiFi.softAPIP()) {
+      setup_->server.send(403);
+      return;
+    }
     if (WifiRecoveryEnabled && recovery_) {
       setup_->server.send(409, "application/json", "{\"error\":\"wifi_only_setup\"}");
       return;

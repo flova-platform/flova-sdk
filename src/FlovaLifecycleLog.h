@@ -10,7 +10,7 @@ class LifecycleLog {
   static const size_t capacity = 16;
   void begin(uint64_t bootId) { bootId_ = bootId; }
   uint64_t bootId() const { return bootId_; }
-  // Both log streams use Engine's (device, boot, sequence) deduplication key.
+  // Identify each event by device, boot and sequence number across retries.
   uint32_t nextSequence() { return ++sequence_; }
   bool append(uint8_t code, uint32_t detail, uint32_t generation, uint64_t uptime) {
     // Internal stage, ready/link duplication and connection attempt counters

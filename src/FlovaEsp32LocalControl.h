@@ -1,7 +1,11 @@
 #pragma once
 
 #include <FlovaEsp32.h>
+#ifdef FLOVA_NIMBLE_CONTROL
+#include <FlovaNimbleControl.h>
+#else
 #include <protocomm_ble.h>
+#endif
 #include <protocomm_security1.h>
 #include <sodium/crypto_auth_hmacsha256.h>
 
@@ -27,9 +31,14 @@ class FlovaEsp32LocalControl final {
     FlovaStatusSnapshot status;
     board.status(status);
     const uint8_t* uuid = board.deviceUuid();
-    const bool offline = allowed_[0] && uuid && status.runtimeReady && status.configurationGeneration &&
-        !status.linkConnected && !status.maintenance && !board.restartRequired() && !board.provisioning();
-    if (!offline || stopping_) {
+    // The owner's phone can be offline while the board is still connected.
+    bool available = allowed_[0] && uuid && status.runtimeReady &&
+        !status.maintenance &&
+        !board.restartRequired() && !board.provisioning();
+#ifndef FLOVA_NIMBLE_CONTROL
+    available = available && !status.linkConnected;
+#endif
+    if (!available || stopping_) {
       waiting_ = false;
       if (pc_) stop();
       return;
@@ -38,7 +47,8 @@ class FlovaEsp32LocalControl final {
       if (!waiting_) {
         waiting_ = true;
         since_ = millis();
-      } else if (millis() - since_ >= 15000UL) {
+      }
+      if (status.linkConnected || millis() - since_ >= 15000UL) {
         since_ = millis();
         start(uuid);
       }
@@ -121,7 +131,11 @@ class FlovaEsp32LocalControl final {
     }
     pc_ = protocomm_new();
     if (!pc_) return;
-    protocomm_ble_config_t config = {};
+#ifdef FLOVA_NIMBLE_CONTROL
+    char name[17];
+    snprintf(name, sizeof(name), "Flova-C-%02x%02x%02x%02x", uuid[0], uuid[1], uuid[2], uuid[3]);
+#else
+    auto& config = config_;
     snprintf(config.device_name, sizeof(config.device_name), "Flova-C-%02x%02x%02x%02x",
              uuid[0], uuid[1], uuid[2], uuid[3]);
     const uint8_t service[16] = {0x52,0xbd,0x09,0xe8,0x1a,0xb4,0x42,0x81,0xa7,0xd4,0x19,0x0c,0x00,0xff,0xb1,0x9e};
@@ -133,16 +147,27 @@ class FlovaEsp32LocalControl final {
       pc_ = nullptr;
       return;
     }
+#endif
     proof_.data = key_;
     proof_.len = 32;
     if (protocomm_set_security(pc_, "prov-session", &protocomm_security1, &proof_) != ESP_OK ||
         protocomm_set_version(pc_, "proto-ver", "{\"prov\":{\"ver\":\"v1.1\",\"sec_ver\":1,\"cap\":[]}}") != ESP_OK ||
-        protocomm_add_endpoint(pc_, "flova-control", endpoint, this) != ESP_OK) stop();
+        protocomm_add_endpoint(pc_, "flova-control", endpoint, this) != ESP_OK) {
+      stop();
+      return;
+    }
+#ifdef FLOVA_NIMBLE_CONTROL
+    if (!transport_.start(pc_, name)) stop();
+#endif
   }
 
   void stop() {
     stopping_ = true;
+#ifdef FLOVA_NIMBLE_CONTROL
+    transport_.stop();
+#else
     if (protocomm_ble_stop(pc_) != ESP_OK) return;
+#endif
     protocomm_delete(pc_);
     pc_ = nullptr;
     phase_ = Idle;
@@ -153,9 +178,15 @@ class FlovaEsp32LocalControl final {
   const DatastreamId* allowed_;
   const size_t count_;
   protocomm_t* pc_ = nullptr;
-  protocomm_security_pop_t proof_ = {};
+#ifdef FLOVA_NIMBLE_CONTROL
+  FlovaNimbleControl transport_;
+#else
+  // protocomm retains pointers into the config during asynchronous GATT setup.
+  protocomm_ble_config_t config_ = {};
   protocomm_ble_name_uuid_t endpoints_[3] = {
       {"prov-session", 0xff51}, {"proto-ver", 0xff52}, {"flova-control", 0xff53}};
+#endif
+  protocomm_security_pop_t proof_ = {};
   portMUX_TYPE lock_ = portMUX_INITIALIZER_UNLOCKED;
   Phase phase_ = Idle;
   bool waiting_ = false;

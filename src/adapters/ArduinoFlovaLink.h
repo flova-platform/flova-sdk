@@ -11,9 +11,7 @@
 #include <FlovaRetryBackoff.h>
 #include "ArduinoDeviceLink.h"
 
-// Canonical flova::Link adapter for Arduino projects. It deliberately maps
-// only the core state/command/time contract; provisioning, OTA,
-// and configuration installation remain opt-in board services.
+// Arduino adapter for the device runtime, settings, provisioning and OTA.
 class ArduinoFlovaLink : public FlovaClientLink {
  public:
   ArduinoFlovaLink(FlovaArduinoPlatform& platform, FlovaEntropySource& entropy)
@@ -65,42 +63,11 @@ class ArduinoFlovaLink : public FlovaClientLink {
     return transport_.takeBootstrapError(output, capacity);
   }
 
-  bool configurationRecordPending() const override {
-    return configurationPendingCount_ != 0;
+  bool heartbeatConfirmed() const override { return heartbeatConfirmed_; }
+  void setSettingsHandler(SettingsHandler handler, void* context) override {
+    transport_.settingsHandler = handler;
+    transport_.settingsContext = context;
   }
-
-  bool takeConfigurationRecord(FlovaLinkConfigurationRecord& output) override {
-    if (!configurationPendingCount_) return false;
-    output = policyQueue_->records[configurationPendingHead_];
-    configurationPendingHead_ =
-        static_cast<uint8_t>((configurationPendingHead_ + 1) %
-                             kConfigurationPendingSlots);
-    --configurationPendingCount_;
-    if (!configurationPendingCount_ && output.phase == FlovaLinkConfigurationPhase::End)
-      policyQueue_.reset();
-    return true;
-  }
-
-  bool queueConfigurationRecord(const FlovaLinkConfigurationRecord& input) {
-    return pendingRecords_.create() && enqueueConfigurationRecord(input);
-  }
-
-  bool decodeConfigurationPayload(const char* phase, const uint8_t* payload,
-                                  size_t length,
-                                  FlovaLinkConfigurationRecord& output) {
-    return transport_.decodeConfigurationPayload(phase, payload, length, output);
-  }
-
-  bool publishConfigurationReport(
-      const FlovaLinkConfigurationReport& report) override {
-    return transport_.publishConfigurationReport(report);
-  }
-
-  bool publishConfigurationState(
-      const FlovaLinkConfigurationState& state) override {
-    return transport_.publishConfigurationState(state);
-  }
-
   bool lifecycleLogsSupported() const override { return transport_.lifecycleLogsSupported(); }
   uint32_t connectionAttempts() const override { return connectionAttempts_; }
   uint32_t connectionFailures() const override { return connectionFailures_; }
@@ -128,20 +95,12 @@ class ArduinoFlovaLink : public FlovaClientLink {
   }
 
   bool publishHeartbeat(const FlovaLinkHeartbeat& heartbeat) override {
-    if (!transport_.publishHeartbeat(heartbeat)) return false;
-    // Legacy peers don't advertise ACK support. Probe each interval until
-    // confirmed, then never extend the oldest outstanding deadline.
-    if (!heartbeatAckSupported_ || !pendingHeartbeatId_) {
-      pendingHeartbeatId_ = heartbeat.messageId;
-      pendingHeartbeatAt_ = millis();
-    }
+    if (pendingHeartbeatId_ || !transport_.publishHeartbeat(heartbeat)) return false;
+    pendingHeartbeatId_ = heartbeat.messageId;
+    pendingHeartbeatAt_ = millis();
     return true;
   }
 
-  void schedulingDeclarations(flova::SchedulingReader reader, void* context,
-                              size_t count) override {
-    transport_.schedulingDeclarations(reader, context, count);
-  }
 
   bool takeOtaOffer(FlovaLinkOtaOffer& offer) override {
     if (!otaPending_) return false;
@@ -205,31 +164,6 @@ class ArduinoFlovaLink : public FlovaClientLink {
     }
   }
 
-  bool decodeStoredConfigurationUnit(
-      const uint8_t* payload, size_t length,
-      flova::config::Unit& output) override {
-    return transport_.decodeStoredConfigurationUnit(payload, length, output);
-  }
-
-  bool rebaseConfigurationRecord(flova::config::Record& record, uint32_t generation) override {
-    return transport_.rebaseConfigurationRecord(record, generation);
-  }
-
-  uint8_t configurationContentOffset(uint32_t generation) const override {
-    // Canonical CONFIG_RECORD starts with map(3), key 0, and a uint32 generation.
-    return generation < 24 ? 3 : generation < 256 ? 4 : generation < 65536 ? 5 : 7;
-  }
-
-  void setConfigurationGeneration(uint32_t generation) override {
-    configurationGeneration_ = generation;
-    transport_.setConfigurationGeneration(generation);
-  }
-
-
-  uint32_t configurationGeneration() const override {
-    return configurationGeneration_;
-  }
-
   bool resourceRecoveryRequired() const override {
     return resourceUnavailable_ || transport_.resourceRecoveryRequired();
   }
@@ -249,6 +183,19 @@ class ArduinoFlovaLink : public FlovaClientLink {
 
   bool connected() const override {
     return const_cast<ArduinoDeviceLink&>(transport_).connected();
+  }
+
+  bool acceptsText(const flova::Text& text, size_t keyLength, uint32_t revision) const override {
+    // State envelope, count, record, key length and scalar kind are one byte each.
+    auto width = [](size_t n) {
+      size_t bytes = 1;
+      while (n >= 128) { n >>= 7; ++bytes; }
+      return bytes;
+    };
+    return text.valid() && text.size() <= flova::link::kMaximumPayloadBytes &&
+           5 + keyLength + width(text.size()) + text.size() + width(revision) <=
+               flova::link::kMaximumPayloadBytes &&
+           flova::link::validUtf8(reinterpret_cast<const uint8_t*>(text.c_str()), text.size());
   }
 
   bool send(const flova::Message& message) override {
@@ -303,7 +250,7 @@ class ArduinoFlovaLink : public FlovaClientLink {
       return;
     }
     const bool opening = transport_.connectionInProgress();
-    const bool shortSession = online_ && millis() - onlineSince_ < 30000UL;
+    const bool shortSession = online_ && (!heartbeatConfirmed_ || millis() - onlineSince_ < 30000UL);
     pollSession();
     if ((opening || shortSession) && !transport_.connected() && !transport_.connectionInProgress()) {
       scheduleRetry();
@@ -313,12 +260,9 @@ class ArduinoFlovaLink : public FlovaClientLink {
       // Short-lived sessions should not reset an escalating retry delay.
       if (!online_) {
         online_ = true;
-#if FLOVA_ACTUATOR_CONTROL || FLOVA_OFFLINE_GUARDRAIL_CAPACITY
-        if (++connectionEpoch_ == 0) ++connectionEpoch_;
-#endif
         onlineSince_ = millis();
       }
-      if (millis() - onlineSince_ >= 30000UL) {
+      if (heartbeatConfirmed_ && millis() - onlineSince_ >= 30000UL) {
         retryDelayMs_ = 0;
 #if FLOVA_LOGGING_ENABLED && FLOVA_LOG_LEVEL >= FLOVA_LOG_LEVEL_DEBUG
         consecutiveFailures_ = 0;
@@ -326,10 +270,12 @@ class ArduinoFlovaLink : public FlovaClientLink {
         reconnectBackoff_.reset();
       }
     }
-    if (heartbeatAckSupported_ && pendingHeartbeatId_ &&
+    if (pendingHeartbeatId_ &&
         millis() - pendingHeartbeatAt_ >= kHeartbeatAckTimeoutMs) {
       transport_.failConnection("link_heartbeat_timeout");
       noteFailedAttempt();
+      scheduleRetry();
+      return;
     }
     if (!transport_.connected() && !transport_.connectionInProgress() && !retryDelayMs_) {
       ++connectionAttempts_;
@@ -349,42 +295,9 @@ class ArduinoFlovaLink : public FlovaClientLink {
   }
 
   uint32_t messageNonce() const override { return messageNonce_; }
-#if FLOVA_ACTUATOR_CONTROL || FLOVA_OFFLINE_GUARDRAIL_CAPACITY
-  uint32_t connectionEpoch() const override { return connectionEpoch_; }
-#endif
+  void attachClock(flova::Clock* clock) override { transport_.clock_ = clock; }
 
-  bool batchesState() const override { return true; }
-#if FLOVA_OFFLINE_GUARDRAIL_CAPACITY
-  void setDurableGuardrails(bool enabled) override { transport_.setDurableGuardrails(enabled); }
-
-  bool sendGuardrailStatus(DatastreamId id, flova::GuardrailStatus status,
-                           uint64_t latch, uint64_t messageId, flova::GuardrailIncident incident,
-                           uint64_t incidentId) override {
-    return connected() && transport_.publishGuardrailStatus(id, static_cast<uint8_t>(status), latch,
-                                                           messageId, static_cast<uint8_t>(incident), incidentId);
-  }
-#endif
-  size_t sendStateBatch(flova::StateUpdateReader reader, void* context,
-                       size_t count, uint64_t messageId) override {
-    if (!connected() || !reader || !count || count > FLOVA_LINK_MAX_STATE_READINGS) return 0;
-    FlovaLinkStateBatch batch = {};
-    batch.messageId = messageId;
-    batch.count = static_cast<uint8_t>(count);
-    flova::Value value;
-    for (size_t i = 0; i < count; ++i) {
-      auto& reading = batch.readings[i];
-      if (!reader(context, i, reading.datastreamId, reading.revision, value) ||
-          !toLinkValue(reading.value, value)) return 0;
-    }
-    while (batch.count) {
-      bool tooLarge = false;
-      if (transport_.publishState(batch, &tooLarge)) return batch.count;
-      if (!tooLarge) return 0;
-      --batch.count;
-    }
-    return 0;
-  }
-
+  void streamCapacity(uint16_t count) override { transport_.streamCapacity_ = count; }
   void streamKeys(flova::DatastreamKeyReader reader, void* context) override {
     transport_.streamKeys(reader, context);
   }
@@ -397,10 +310,6 @@ class ArduinoFlovaLink : public FlovaClientLink {
     flova::Message inboundMessage_;
   };
   FlovaPhaseStorage<PendingRecords> pendingRecords_;
-  struct PolicyQueue {
-    FlovaLinkConfigurationRecord records[2] = {};
-  };
-  FlovaPhaseStorage<PolicyQueue> policyQueue_;
 
   enum class Attempt { Bootstrap, Reconnect };
   template <typename Connect>
@@ -443,14 +352,13 @@ class ArduinoFlovaLink : public FlovaClientLink {
     // attempt takes ownership. Inbound callbacks borrow their workspace.
     clearPendingHeartbeat();
     online_ = false;
+    heartbeatConfirmed_ = false;
     leaveHandshake();
   }
 
   void resetPendingRecords() {
     pendingRecords_.reset();
-    policyQueue_.reset();
     bootstrapCommittedPending_ = otaPending_ = false;
-    configurationPendingHead_ = configurationPendingTail_ = configurationPendingCount_ = 0;
   }
 
   bool enterHandshake() {
@@ -511,7 +419,6 @@ class ArduinoFlovaLink : public FlovaClientLink {
 
   bool ensureTransport() {
     resourceUnavailable_ = false;
-    transport_.setConfigurationGeneration(configurationGeneration_);
     transport_.setCallbackContext(receive, this);
     configured_ = transport_.begin();
     if (configured_ && !platform_.beginLink()) {
@@ -555,9 +462,8 @@ class ArduinoFlovaLink : public FlovaClientLink {
       case flova::ValueType::Double: output.kind = FlovaLinkValueKind::Float64; output.data.float64 = value.scalar.number; return true;
       case flova::ValueType::Text:
         output.kind = FlovaLinkValueKind::Text;
-        strncpy(output.data.text, value.text, sizeof(output.data.text) - 1);
-        output.data.text[sizeof(output.data.text) - 1] = 0;
-        return true;
+        output.data.text = {value.text.c_str(), value.text.size()};
+        return value.text.valid();
     }
     return false;
   }
@@ -568,7 +474,11 @@ class ArduinoFlovaLink : public FlovaClientLink {
       case FlovaLinkValueKind::Int64: output = flova::Value::from(value.data.integer); return true;
       case FlovaLinkValueKind::Float32: output = flova::Value::from(value.data.float32); return true;
       case FlovaLinkValueKind::Float64: output = flova::Value::from(value.data.float64); return true;
-      case FlovaLinkValueKind::Text: output = flova::Value::from(value.data.text); return true;
+      case FlovaLinkValueKind::Text: {
+        output = flova::Value::from(flova::Text(value.data.text.bytes, value.data.text.length));
+        // Deliver allocation failure to Device::apply for a negative reply.
+        return true;
+      }
     }
     return false;
   }
@@ -592,17 +502,6 @@ class ArduinoFlovaLink : public FlovaClientLink {
     static_cast<ArduinoFlovaLink*>(context)->accept(inbound);
   }
 
-  bool enqueueConfigurationRecord(const FlovaLinkConfigurationRecord& input) {
-    if (!pendingRecords_ || configurationPendingCount_ >= kConfigurationPendingSlots ||
-        !policyQueue_.create())
-      return false;
-    policyQueue_->records[configurationPendingTail_] = input;
-    configurationPendingTail_ = static_cast<uint8_t>(
-        (configurationPendingTail_ + 1) % kConfigurationPendingSlots);
-    ++configurationPendingCount_;
-    return true;
-  }
-
   void accept(const FlovaLinkInboundMessage& inbound) {
     if (inbound.type == FlovaLinkMessageType::BootstrapCommitted) {
       pendingRecords_->bootstrapCommitted_ = inbound.body.bootstrapCommitted;
@@ -613,14 +512,6 @@ class ArduinoFlovaLink : public FlovaClientLink {
       if (otaPending_) return;
       pendingRecords_->otaOffer_ = inbound.body.otaOffer;
       otaPending_ = true;
-      return;
-    }
-    if (inbound.type == FlovaLinkMessageType::ConfigurationBegin ||
-        inbound.type == FlovaLinkMessageType::ConfigurationRecord ||
-        inbound.type == FlovaLinkMessageType::ConfigurationEnd) {
-      // Enter the optional transfer phase on its first record. Missing ACKs
-      // trigger retransmission if the bounded queue cannot be allocated.
-      (void)enqueueConfigurationRecord(inbound.body.configuration);
       return;
     }
     if (inbound.type == FlovaLinkMessageType::Acknowledgement && lifecyclePendingId_ &&
@@ -645,7 +536,8 @@ class ArduinoFlovaLink : public FlovaClientLink {
         inbound.body.acknowledgement.acknowledgedMessageId ==
             pendingHeartbeatId_) {
       clearPendingHeartbeat();
-      heartbeatAckSupported_ = true;
+      heartbeatConfirmed_ = true;
+      reconnectBackoff_.confirmed();
       return;
     }
     if (!receiver_) return;
@@ -669,15 +561,6 @@ class ArduinoFlovaLink : public FlovaClientLink {
       message.datastreamId = inbound.body.command.datastreamId;
       message.revision = inbound.body.command.desiredVersion;
       message.expiresAtUtcMs = inbound.body.command.expiresAtUtcMs;
-#if FLOVA_OFFLINE_GUARDRAIL_CAPACITY
-      if (inbound.body.command.guardrailLatch) {
-        message.monotonic = inbound.body.command.guardrailLatch;
-        if (!message.revision) {
-          message.kind = flova::MessageKind::GuardrailRearm;
-          message.timestamp = connectionEpoch_;
-        }
-      }
-#endif
       message.origin = origin(inbound.body.command.isUserCommand);
       idText(message.commandId, sizeof(message.commandId), inbound.body.command.commandId);
       idText(message.correlationId, sizeof(message.correlationId), inbound.body.command.correlationId);
@@ -698,15 +581,8 @@ class ArduinoFlovaLink : public FlovaClientLink {
 
   FlovaArduinoPlatform& platform_;
   ArduinoDeviceLink transport_;
-  static const uint8_t kConfigurationPendingSlots = 2;
-#if FLOVA_ACTUATOR_CONTROL || FLOVA_OFFLINE_GUARDRAIL_CAPACITY
-  uint32_t connectionEpoch_ = 0;
-#endif
   bool configured_ = false;
   bool bootstrapCommittedPending_ = false;
-  uint8_t configurationPendingHead_ = 0;
-  uint8_t configurationPendingTail_ = 0;
-  uint8_t configurationPendingCount_ = 0;
   bool otaPending_ = false;
   bool resourceUnavailable_ = false;
   bool connectionAllowed_ = false;
@@ -717,7 +593,7 @@ class ArduinoFlovaLink : public FlovaClientLink {
   uint16_t consecutiveFailures_ = 0;
 #endif
   bool online_ = false;
-  uint32_t configurationGeneration_ = 0;
+  bool heartbeatConfirmed_ = false;
   uint32_t messageNonce_;
   static const uint32_t kHeartbeatAckTimeoutMs = 15000UL;
   uint64_t pendingHeartbeatId_ = 0;
@@ -725,13 +601,12 @@ class ArduinoFlovaLink : public FlovaClientLink {
   uint64_t lifecycleAckId_ = 0;
   uint64_t logEventPendingId_ = 0, logEventCompletedId_ = 0;
   uint32_t pendingHeartbeatAt_ = 0;
-  bool heartbeatAckSupported_ = false;
   FlovaOtaStrategy otaStrategy_ = FlovaOtaStrategy::None;
   bool otaRollbackCapable_ = false;
   bool otaProfileSet_ = false;
   char otaBootLayoutVersion_[FLOVA_LINK_OTA_TARGET_BYTES] = "legacy";
   uint64_t pendingTimeRequestId_ = 0;
-  char pendingTimeCommandId_[flova::kMaxText] = {};
+  char pendingTimeCommandId_[sizeof("time-4294967295")] = {};
   flova::MessageReceiver receiver_ = nullptr;
   void* receiverContext_ = nullptr;
 };

@@ -48,6 +48,13 @@ class FlovaEsp8266Storage : public flova::Storage {
     return true;
   }
 
+  size_t recordSize(const char* key) override {
+    char path[56] = {}, backup[64] = {};
+    if (!mounted_ || !makePaths(key, path, sizeof(path), backup, sizeof(backup))) return 0;
+    File file = LittleFS.open(path, "r");
+    if (!file) file = LittleFS.open(backup, "r");
+    return file ? file.size() : 0;
+  }
   bool read(const char* key, void* output, size_t size) override {
     char path[56] = {}, backup[64] = {};
     if (!mounted_) {
@@ -170,7 +177,7 @@ class FlovaEsp8266Storage : public flova::Storage {
     if (!mounted_) return false;
     Dir directory = LittleFS.openDir("/flova");
     bool ok = true;
-    while (directory.next()) ok = LittleFS.remove(directory.fileName()) && ok;
+    while (directory.next()) ok = LittleFS.remove(String("/flova/") + directory.fileName()) && ok;
     return ok;
   }
 
@@ -297,6 +304,14 @@ class FlovaEsp8266StoredNetwork final : public FlovaWifiNetworkRuntime {
     // returning false here would prevent the local device runtime from starting.
     if (!startStation()) FLOVA_SERIAL_PRINTLN_WARN("[flova] Wi-Fi station start failed");
     return true;
+  }
+
+  void recoverStation(bool reset) {
+    if (!credentials_.ssid[0] || (WiFi.getMode() & WIFI_AP)) return;
+    WiFi.persistent(false);
+    if (reset) WiFi.enableSTA(false);
+    else WiFi.disconnect(false);
+    startStation();
   }
 
   void serviceRecovery(uint32_t now, bool allowed) {

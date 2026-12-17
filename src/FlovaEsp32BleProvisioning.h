@@ -38,7 +38,7 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
     identity_ = &identity;
     const auto& proof = identity.setup;
     const auto& tag = identity.tag;
-    proofValid_ = strlen(proof) == 32 && strlen(tag) == 12;
+    proofValid_ = (identity.pairing() || strlen(proof) == 32) && strlen(tag) == 12;
     memcpy(pop_, proof, sizeof(proof));
     memcpy(tag_, tag, sizeof(tag));
   }
@@ -52,6 +52,9 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
     handler_ = handler;
     context_ = context;
     return handler_ != nullptr;
+  }
+  bool invalidateOfflineAccess() override {
+    return identity_ && identity_->invalidateOfflineAccess();
   }
   void clearHandler() override { handler_ = nullptr; context_ = nullptr; }
 
@@ -142,8 +145,24 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
     wifi_prov_mgr_set_app_info("flova", FLOVA_FIRMWARE_VERSION, capabilities,
                                sizeof(capabilities) / sizeof(capabilities[0]));
 
-    char serviceName[24] = {};
-    snprintf(serviceName, sizeof(serviceName), "Flova-BLE-%s", tag_);
+    char serviceName[30] = {};
+#ifdef FLOVA_BLE_NAME
+    // Bound devices must keep the account-derived discovery tag.
+    static_assert(sizeof(FLOVA_BLE_NAME) > 1 && sizeof(FLOVA_BLE_NAME) <= 23,
+                  "FLOVA_BLE_NAME must be 1 to 22 UTF-8 bytes");
+    if (tag_[0] == 'N') {
+      // Flova first-time setup service, little-endian on the wire.
+      // cef6fa7b-c7d4-468b-9603-c3aac3333070
+      static uint8_t setupUuid[] = {0x70, 0x30, 0x33, 0xc3, 0xaa, 0xc3, 0x03, 0x96,
+                                    0x8b, 0x46, 0xd4, 0xc7, 0x7b, 0xfa, 0xf6, 0xce};
+      wifi_prov_scheme_ble_set_service_uuid(setupUuid);
+      snprintf(serviceName, sizeof(serviceName), "%s-%06lX",
+               FLOVA_BLE_NAME, static_cast<unsigned long>(ESP.getEfuseMac() >> 24) & 0xffffffUL);
+    } else
+#endif
+    {
+      snprintf(serviceName, sizeof(serviceName), "Flova-BLE-%s", tag_);
+    }
     if (wifi_prov_mgr_start_provisioning(
             WIFI_PROV_SECURITY_1, pop_[0] ? pop_ : nullptr, serviceName,
             nullptr) != ESP_OK) {
@@ -201,6 +220,7 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
     if (!self) return;
 
     if (event == WIFI_PROV_CRED_RECV) {
+      self->identity_->wifiAttempt(false);
       // A new credential submission supersedes the previous retryable error.
       // The manager owns the actual station attempt and reports its result
       // through the following CRED_SUCCESS/CRED_FAIL event.
@@ -215,6 +235,7 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
       self->credentialSuccessPending_ = true;
     } else if (event == WIFI_PROV_CRED_FAIL) {
       self->credentialsReady_ = false;
+      self->identity_->wifiAttempt(true);
       const char* error = "wifi_failed";
       if (eventData) {
         const wifi_prov_sta_fail_reason_t reason =
@@ -231,10 +252,11 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
       // callbacks cannot mutate the STA state re-entrantly. The reset clears
       // the failed credentials while retaining the BLE provisioning session.
       self->credentialFailurePending_ = true;
+      self->handoffReady_ = false;
     }
   }
 
-  static esp_err_t handleHandoff(uint32_t, const uint8_t* input, ssize_t length,
+  static esp_err_t handleHandoff(uint32_t session, const uint8_t* input, ssize_t length,
                                  uint8_t** output, ssize_t* outputLength,
                                  void* context) {
     FlovaEsp32BleProvisioning* self =
@@ -243,6 +265,13 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
         static_cast<size_t>(length) >= sizeof(self->input_))
       return ESP_ERR_INVALID_ARG;
 
+    if (length == 110 && input[0] == 'E' && input[1] == '2') {
+      char response[300];
+      if (!self->identity_ || self->handoffReady_ ||
+          !self->identity_->enroll(session, input, length, response, sizeof(response)))
+        return ESP_ERR_INVALID_ARG;
+      return makeResponse(response, output, outputLength);
+    }
     memcpy(self->input_, input, static_cast<size_t>(length));
     self->input_[length] = 0;
     flova::ProvisioningHandoff handoff;
@@ -253,6 +282,8 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
                           output, outputLength);
     }
 
+    if (!self->identity_ || !self->identity_->acceptsHandoff(session, handoff.token))
+      return ESP_ERR_INVALID_ARG;
     self->handoff_ = handoff;
     self->handoffReady_ = true;
     self->attempted_ = false;
