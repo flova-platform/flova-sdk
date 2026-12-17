@@ -1,0 +1,47 @@
+[
+  {
+    "id": "f001",
+    "type": "tab",
+    "label": "Flova device"
+  },
+  {
+    "id": "f002",
+    "z": "f001",
+    "type": "function",
+    "name": "Simulated relay",
+    "func": "return null;",
+    "initialize": "const id = env.get(\"FLOVA_DEVICE_ID\");\nconst user = \"p-\" + id;\nlet stopped = false;\nlet client;\nlet timer;\n\nfunction connect() {\n    const epoch = crypto.randomBytes(8).toString(\"hex\");\n    const prefix = \"flova/1/\" + id + \"/\" + epoch + \"/\";\n    client = mqtt.connect({\n        protocol: \"mqtts\", host: env.get(\"FLOVA_HOST\"),\n        port: Number(env.get(\"FLOVA_PORT\") || 8883),\n        clientId: user + \":\" + epoch, username: user,\n        password: env.get(\"FLOVA_PASSWORD\"),\n        clean: true, keepalive: 45, reconnectPeriod: 0,\n        will: {topic: prefix + \"offline\", payload: \"\", qos: 1, retain: false}\n    });\n    function report() {\n        client.publish(prefix + \"heartbeat\", \"\", {qos: 1});\n        client.publish(prefix + \"ds/temperature\", \"21.5\", {qos: 1});\n    }\n    client.on(\"connect\", () => {\n        client.subscribe([prefix + \"command/relay\", prefix + \"status\"], {qos: 1}, (err, grant) => {\n            if (err || grant.some(g => g.qos > 1)) return client.end(true);\n            report();\n            timer = setInterval(report, 30000);\n        });\n    });\n    client.on(\"message\", (topic, data, packet) => {\n        if (packet.retain || data.length > 512) return;\n        const body = JSON.parse(data.toString());\n        if (topic === prefix + \"status\") return node.warn(body);\n        const key = \"result_\" + body.command_id.replace(/-/g, \"\");\n        let result = context.get(key);\n        if (!result) {\n            const expired = body.expires_at_utc_ms && body.expires_at_utc_ms <= Date.now();\n            if (expired || body.key !== \"relay\" || typeof body.value !== \"boolean\") {\n                result = {...body, status: \"rejected\", error_code: expired ? \"expired\" : \"invalid_value\"};\n            } else {\n                result = {...body, status: \"ok\"};\n                node.send({payload: body.value});\n            }\n            context.set(key, result);\n        }\n        client.publish(prefix + \"result\", JSON.stringify(result), {qos: 1});\n    });\n    client.on(\"error\", err => node.warn(err.message));\n    client.on(\"close\", () => {\n        clearInterval(timer);\n        if (!stopped) timer = setTimeout(connect, 5000);\n    });\n}\ncontext.set(\"stopClient\", () => {\n    stopped = true;\n    clearTimeout(timer);\n    clearInterval(timer);\n    client.end(true);\n});\nconnect();\n",
+    "finalize": "const stop = context.get(\"stopClient\");\nif (stop) stop();\ncontext.set(\"stopClient\", undefined);",
+    "outputs": 1,
+    "libs": [
+      {
+        "var": "mqtt",
+        "module": "mqtt"
+      },
+      {
+        "var": "crypto",
+        "module": "crypto"
+      }
+    ],
+    "x": 180,
+    "y": 110,
+    "wires": [
+      [
+        "f003"
+      ]
+    ]
+  },
+  {
+    "id": "f003",
+    "type": "debug",
+    "z": "f001",
+    "name": "Relay state",
+    "active": true,
+    "tosidebar": true,
+    "complete": "payload",
+    "targetType": "msg",
+    "x": 460,
+    "y": 110,
+    "wires": []
+  }
+]

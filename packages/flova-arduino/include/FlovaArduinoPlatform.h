@@ -16,7 +16,7 @@ enum class FlovaLinkOpenStatus : uint8_t {
 };
 
 // Board policy for the bounded Arduino Device Link core. The core owns the
-// protocol queues and WebSocket parser; a board owns the concrete client,
+// protocol queues and TCP stream parser; a board owns the concrete client,
 // TLS/resource setup, non-blocking write behavior, and OTA implementation.
 class FlovaArduinoPlatform : public FlovaLinkStream {
  public:

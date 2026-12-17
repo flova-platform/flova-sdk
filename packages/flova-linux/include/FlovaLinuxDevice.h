@@ -5,9 +5,6 @@
 
 #include <FlovaDatastreamHelpers.h>
 
-class FlovaLinux;
-template <>
-struct flova::detail::UseResolvedDatastream<FlovaLinux> : std::true_type {};
 
 class FlovaLinux {
  public:
@@ -30,33 +27,23 @@ class FlovaLinux {
   bool ready() const;
   bool running() const;
   const char* lastError() const;
+  const flova::Diagnostics& diagnostics() const { return impl_->device().diagnostics(); }
+  using State = flova::ConnectionState;
+  State state() const;
+  void onStateChange(void (*fn)(State)) { stateHandler_ = fn; }
+  void onConnected(void (*fn)()) { impl_->connectedHandler = fn; }
+  void onDisconnected(void (*fn)()) { impl_->disconnectedHandler = fn; }
+  void onError(void (*fn)(const char*)) { impl_->errorHandler = fn; }
 
   template <typename T>
-  FlovaDatastream<T, FlovaLinux> stream(const char* key) {
-    return FlovaDatastream<T, FlovaLinux>(*this, key);
+  flova::Setting<T> setting(const char* key, const T& defaultValue) {
+    return impl_->device().setting<T>(key, defaultValue);
   }
 
   template <typename T>
-  flova::Datastream<T> flovaDatastream(const char* key) {
+  flova::Datastream<T> stream(const char* key) {
     return impl_->device().datastream<T>(key);
   }
-
-  template <typename T>
-  flova::WriteResult flovaWrite(const char* key, const T& value);
-
-  template <typename T>
-  bool flovaHasValue(const char* key) const;
-
-  template <typename T>
-  T flovaValue(const char* key) const;
-
-  template <typename T>
-  flova::WriteResult flovaReport(const char* key, const T& value,
-                                 flova::Origin origin = flova::Origin::SensorRead);
-
-  template <typename T>
-  bool flovaOnWrite(const char* key, flova::ValueType valueType,
-                    FlovaDatastreamBinding<T>& binding);
 
  private:
   class Impl {
@@ -70,25 +57,16 @@ class FlovaLinux {
     bool running() const;
     const char* lastError() const;
     flova::Device& device();
-
-    template <typename T>
-    flova::WriteResult write(const char* key, const T& value);
-    template <typename T>
-    bool hasValue(const char* key) const;
-    template <typename T>
-    T value(const char* key) const;
-    template <typename T>
-    flova::WriteResult report(const char* key, const T& value,
-                              flova::Origin origin);
-    template <typename T>
-    bool onWrite(const char* key, flova::ValueType valueType,
-                 FlovaDatastreamBinding<T>& binding);
+    void (*connectedHandler)() = nullptr;
+    void (*disconnectedHandler)() = nullptr;
+    void (*errorHandler)(const char*) = nullptr;
 
    private:
     struct State;
     State* state_;
   };
   Impl* impl_;
+  State previousState_ = State::Starting;
+  void (*stateHandler_)(State) = nullptr;
+  void notifyState();
 };
-
-#include "FlovaLinuxDevice.inl"

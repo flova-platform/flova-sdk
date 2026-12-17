@@ -114,79 +114,60 @@ static void test_configured_datastream_owns_its_key() {
   TestLogger logger;
   std::unique_ptr<flova::Device> runtime(new flova::Device(link, storage, clock, logger));
   flova::Device& device = *runtime;
-  flova::config::Unit unit = {};
-  unit.kind = flova::config::UnitKind::Datastream;
-  unit.data.datastream.id = 7;
-  unit.data.datastream.valueType = 0;
-  flova::Value::copy(unit.data.datastream.key, "relay");
-  TEST_ASSERT_TRUE(device.applyConfigurationUnit(unit));
-
-  // Simulate the configuration decoder reusing the same record workspace.
-  flova::Value::copy(unit.data.datastream.key, "sensor");
-  unit.data.datastream.id = 8;
-  TEST_ASSERT_TRUE(device.applyConfigurationUnit(unit));
+  char key[] = "relay";
+  TEST_ASSERT_TRUE(device.datastream<bool>(key).valid());
+  strcpy(key, "other");
+  TEST_ASSERT_TRUE(device.datastream<bool>(key).valid());
+  TEST_ASSERT_TRUE(device.datastream<bool>("relay").valid());
   TEST_ASSERT_EQUAL_UINT16(2, device.datastreamCount());
   TEST_ASSERT_TRUE(device.begin());
 }
 
-static void test_persistence_is_optional_and_coalesced() {
+static void test_samples_are_live_only() {
   TestLink link; TestStorage storage; TestClock clock; TestLogger logger;
   std::unique_ptr<flova::Device> runtime(new flova::Device(link, storage, clock, logger));
-  flova::Device& device = *runtime;
-  auto sample = device.datastream<float>("sample");
-  TEST_ASSERT_TRUE(device.begin());
+  auto sample = runtime->datastream<float>("sample");
+  TEST_ASSERT_TRUE(runtime->begin());
   link.online = false;
-  TEST_ASSERT_TRUE(sample.report(1).accepted());
-  TEST_ASSERT_EQUAL_UINT(0, storage.valueWrites);
-  sample.persist(flova::PersistencePolicy::OnChange);
-  TEST_ASSERT_TRUE(sample.report(1).accepted());
-  TEST_ASSERT_TRUE(sample.report(1).accepted());
-  TEST_ASSERT_EQUAL_UINT(1, storage.valueWrites);
-  sample.persist(flova::PersistencePolicy::Deferred, 1000);
+  TEST_ASSERT_FALSE(sample.report(1).accepted());
+  link.online = true;
   TEST_ASSERT_TRUE(sample.report(2).accepted());
-  clock.now += 999; device.run();
-  TEST_ASSERT_EQUAL_UINT(1, storage.valueWrites);
-  TEST_ASSERT_TRUE(sample.report(3).accepted());
-  ++clock.now; device.run();
-  TEST_ASSERT_EQUAL_UINT(2, storage.valueWrites);
-  TEST_ASSERT_EQUAL_FLOAT(3, sample.value());
-  TEST_ASSERT_TRUE(sample.report(4).accepted());
-  TEST_ASSERT_TRUE(sample.flush());
-  TEST_ASSERT_EQUAL_UINT(3, storage.valueWrites);
+  TEST_ASSERT_EQUAL_FLOAT(2, sample.value());
+  TEST_ASSERT_EQUAL_UINT(0, storage.valueWrites);
 }
 
 static void test_provisioning_parser_is_bounded_and_rejects_duplicates() {
   const char valid[] =
       "{\"wifi_ssid\":\"lab\",\"wifi_password\":\"secret\","
-      "\"link_url\":\"mqtts://broker.example:8883\",\"token\":\"once\"}";
+      "\"link_url\":\"tls://device.example:9444\",\"token\":\"once\"}";
   flova::ProvisioningHandoff input;
   flova::WifiRuntimeData wifi = {};
   TEST_ASSERT_TRUE(
       flova::parseWifiProvisioningHandoff(valid, strlen(valid), input, &wifi));
   TEST_ASSERT_TRUE(flova::validWifiRuntimeData(wifi));
   TEST_ASSERT_EQUAL_STRING("lab", wifi.ssid);
-  TEST_ASSERT_EQUAL_STRING("mqtts://broker.example:8883", input.linkUrl);
+  TEST_ASSERT_EQUAL_STRING("tls://device.example:9444", input.linkUrl);
 
   const char websocket[] =
       "{\"wifi_ssid\":\"lab\",\"wifi_password\":\"secret\","
-      "\"link_url\":\"wss://engine.example/link\",\"token\":\"once\"}";
+      "\"link_url\":\"wss://device.example/link\",\"token\":\"once\"}";
   TEST_ASSERT_FALSE(
       flova::parseWifiProvisioningHandoff(websocket, strlen(websocket), input));
 
   const char duplicate[] =
       "{\"wifi_ssid\":\"lab\",\"wifi_ssid\":\"other\","
-      "\"link_url\":\"mqtts://broker.example:8883\",\"token\":\"once\"}";
+      "\"link_url\":\"tls://device.example:9444\",\"token\":\"once\"}";
   TEST_ASSERT_FALSE(
       flova::parseWifiProvisioningHandoff(duplicate, strlen(duplicate), input));
   TEST_ASSERT_FALSE(
       flova::parseWifiProvisioningHandoff(valid, strlen(valid) - 1, input));
   const char nested[] =
       "{\"wrapper\":{\"wifi_ssid\":\"lab\"},"
-      "\"link_url\":\"mqtts://broker.example:8883\",\"token\":\"once\"}";
+      "\"link_url\":\"tls://device.example:9444\",\"token\":\"once\"}";
   TEST_ASSERT_FALSE(
       flova::parseWifiProvisioningHandoff(nested, strlen(nested), input));
   const char trailing[] =
-      "{\"wifi_ssid\":\"lab\",\"link_url\":\"mqtts://broker.example:8883\","
+      "{\"wifi_ssid\":\"lab\",\"link_url\":\"tls://device.example:9444\","
       "\"token\":\"once\",}";
   TEST_ASSERT_FALSE(
       flova::parseWifiProvisioningHandoff(trailing, strlen(trailing), input));
@@ -199,7 +180,7 @@ void setup() {
   RUN_TEST(test_typed_state_uses_bound_compact_id);
   RUN_TEST(test_state_retries_until_matching_ack);
   RUN_TEST(test_configured_datastream_owns_its_key);
-  RUN_TEST(test_persistence_is_optional_and_coalesced);
+  RUN_TEST(test_samples_are_live_only);
   RUN_TEST(test_provisioning_parser_is_bounded_and_rejects_duplicates);
   UNITY_END();
 }

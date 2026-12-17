@@ -6,6 +6,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <arpa/inet.h>
+#include <poll.h>
 #include <openssl/ssl.h>
 #include <stdio.h>
 #include <sys/socket.h>
@@ -26,7 +28,12 @@ class LinuxPlatform final : public FlovaArduinoPlatform {
   ~LinuxPlatform() override { closeLink(); }
 
   bool connected() override { return tlsReady_; }
-  int available() override { fillRx(); return static_cast<int>((rxTail_ + sizeof(rx_) - rxHead_) % sizeof(rx_)); }
+  int available() override {
+    // Drain the final record before checking for TLS close_notify. A read on
+    // every byte could discard a complete buffered frame on peer shutdown.
+    if (rxHead_ == rxTail_) fillRx();
+    return static_cast<int>((rxTail_ + sizeof(rx_) - rxHead_) % sizeof(rx_));
+  }
   int read() override { return readByte(); }
   bool linkClosed() const override { return socket_ < 0; }
   bool beginLink() override {
@@ -101,6 +108,13 @@ class LinuxPlatform final : public FlovaArduinoPlatform {
     }
     if (socket_ < 0) return FlovaLinkOpenStatus::Failed;
     if (connecting_) {
+      pollfd event = {socket_, POLLOUT, 0};
+      const int ready = poll(&event, 1, 0);
+      if (!ready || (ready < 0 && errno == EINTR)) return FlovaLinkOpenStatus::InProgress;
+      if (ready < 0) {
+        closeLink();
+        return FlovaLinkOpenStatus::Failed;
+      }
       int error = 0;
       socklen_t length = sizeof(error);
       if (getsockopt(socket_, SOL_SOCKET, SO_ERROR, &error, &length) != 0) {
@@ -124,14 +138,17 @@ class LinuxPlatform final : public FlovaArduinoPlatform {
       }
       SSL_CTX_set_verify(ctx_, SSL_VERIFY_PEER, nullptr);
       ssl_ = SSL_new(ctx_);
+      in_addr ip = {};
+      const bool numeric = inet_pton(AF_INET, resolver_->host, &ip) == 1;
       if (!ssl_ || SSL_set_fd(ssl_, socket_) != 1 ||
-          SSL_set_tlsext_host_name(ssl_, resolver_->host) != 1) {
+          (!numeric && SSL_set_tlsext_host_name(ssl_, resolver_->host) != 1)) {
         closeLink();
         return FlovaLinkOpenStatus::Failed;
       }
       SSL_set_verify(ssl_, SSL_VERIFY_PEER, nullptr);
       X509_VERIFY_PARAM* verify = SSL_get0_param(ssl_);
-      if (!verify || X509_VERIFY_PARAM_set1_host(verify, resolver_->host, 0) != 1) {
+      if (!verify || (numeric ? X509_VERIFY_PARAM_set1_ip_asc(verify, resolver_->host)
+                              : X509_VERIFY_PARAM_set1_host(verify, resolver_->host, 0)) != 1) {
         closeLink();
         return FlovaLinkOpenStatus::Failed;
       }
@@ -216,7 +233,7 @@ class LinuxPlatform final : public FlovaArduinoPlatform {
       const int result = SSL_read(ssl_, rx_ + rxTail_, static_cast<int>(count));
       if (result > 0) {
         rxTail_ = (rxTail_ + static_cast<size_t>(result)) % sizeof(rx_);
-        continue;
+        return;
       }
       const int error = SSL_get_error(ssl_, result);
       if (error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE) return;

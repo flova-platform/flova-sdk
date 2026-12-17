@@ -1,17 +1,18 @@
+#define FLOVA_ENABLE_SOFTAP 1
 #include <Arduino.h>
 #include <FlovaSDK.h>
 
 // Create a writable Boolean stream named "led" in your Flova template.
-// ESP32: connect an LED with a resistor to GPIO2. ESP8266: built-in active-low LED.
+// The built-in LED is active low.
 constexpr uint8_t LED_PIN = LED_BUILTIN;
 FlovaEsp8266 device;
-auto led = FLOVA_DATASTREAM(device, bool, "led");
+auto led = device.stream<bool>("led");
 
 void setup() {
   Serial.begin(115200);
   pinMode(LED_PIN, OUTPUT);
   digitalWrite(LED_PIN, HIGH);
-  FLOVA_ON_WRITE(led, [](bool enabled) {
+  led.onWrite([](bool enabled) {
     digitalWrite(LED_PIN, enabled ? LOW : HIGH);
   });
   device.setStatusListener([](void*, const FlovaStatusEvent& event) {

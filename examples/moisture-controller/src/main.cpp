@@ -288,8 +288,7 @@ void setup() {
 
 void loop() {
   const uint32_t now = millis();
-  // Keep local sensing and rendering ahead of transport work. MQTT/TLS retries
-  // may block briefly, but the panel always has a current local reading.
+  // Refresh the display before a TLS handshake can delay the loop.
   if (now - lastSensorMs >= SENSOR_INTERVAL_MS) {
     lastSensorMs = now;
     sampleMoisture();
@@ -305,8 +304,6 @@ void loop() {
     drawDisplay();
   }
 
-  // Keep network maintenance after local work. Failed reconnects are sparse
-  // and bounded; connected MQTT service remains a short per-loop poll.
   serviceNetwork(now);
   reportMoisture(now);
   yield();

@@ -26,6 +26,7 @@ class FileStorage final : public flova::Storage {
 
   bool begin() override;
   bool read(const char* key, void* output, size_t size) override;
+  size_t recordSize(const char* key) override;
   bool write(const char* key, const void* value, size_t size) override;
   bool remove(const char* key) override;
   bool clear() override;

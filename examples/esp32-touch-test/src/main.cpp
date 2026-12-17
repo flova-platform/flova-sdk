@@ -40,9 +40,6 @@ void setup() {
   pinMode(TOUCH_PIN, INPUT);
   pinMode(LED_PIN, OUTPUT);
   FLOVA_ON_WRITE(led, writeLed);
-  led.persist(flova::PersistencePolicy::Persistent);
-  led.offline(flova::OfflinePolicy::KeepLatest);
-  touch.offline(flova::OfflinePolicy::KeepLatest);
   if (!device.begin()) Serial.println("[flova] startup failed");
 }
 

@@ -49,9 +49,6 @@ void setup() {
   device.setOtaProfile(FlovaOtaStrategy::Ab, "esp32-ab-4m-v1", true);
   device.setRestartHandler(scheduleRestart);
   FLOVA_ON_WRITE(led, writeLed);
-  led.persist(flova::PersistencePolicy::Persistent);
-  led.offline(flova::OfflinePolicy::KeepLatest);
-  touch.offline(flova::OfflinePolicy::KeepLatest);
   if (!device.begin()) Serial.println("[flova] BLE startup failed");
 }
 

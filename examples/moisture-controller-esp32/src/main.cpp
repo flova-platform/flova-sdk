@@ -108,8 +108,6 @@ void setup() {
   // The SDK publishes the accepted value after this handler returns. That
   // state update keeps the PWA toggle synchronized after the command ack.
   FLOVA_ON_WRITE(led, writeLed);
-  led.persist(flova::PersistencePolicy::Persistent);
-  led.offline(flova::OfflinePolicy::KeepLatest);
 
   if (!client.begin())
     Serial.println(F("[flova] startup failed"));

@@ -26,8 +26,7 @@ FlovaEsp32Identity identity("custom_arduino_esp32");
 FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
                    clock, logger, entropy, hardware);
 WebServer server(80);
-// Datastream keys are stable developer/API names. Engine supplies the compact
-// runtime ID after the device connects and binds its declared keys.
+// Match the case-sensitive key in the published device template.
 auto relay = FLOVA_DATASTREAM(client, bool, "LED");
 }
 

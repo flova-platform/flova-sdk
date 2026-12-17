@@ -8,8 +8,7 @@ const uint8_t RELAY_PIN = LED_BUILTIN;
 const uint8_t RGB_PINS[3] = {5, 4, 14}; // GPIO5/4/14 on a common ESP8266 board.
 
 FlovaEsp8266 client;
-// Keys are developer-facing names. The server resolves them to stable compact
-// IDs during binding, so normal ESP8266 runtime frames stay bounded.
+// Link v3 sends these keys directly. Match them to your template.
 auto temperature = FLOVA_DATASTREAM(client, float, "temperature");
 auto relay = FLOVA_DATASTREAM(client, bool, "relay");
 auto cookMode = FLOVA_DATASTREAM(client, flova::Text, "cook_mode");

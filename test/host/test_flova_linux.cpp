@@ -90,7 +90,7 @@ int main() {
   char fresh[sizeof(directory) + 16] = {};
   snprintf(fresh, sizeof(fresh), "%s/fresh", directory);
   {
-    FlovaLinux::Config config = {"mqtts://localhost:8883", "a28cbe21-fd34-4cf6-8f28-8264e90192c7",
+    FlovaLinux::Config config = {"tls://localhost:9444", "a28cbe21-fd34-4cf6-8f28-8264e90192c7",
                                  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", fresh};
     FlovaLinux device(config);
     CHECK(device.begin());
@@ -103,10 +103,18 @@ int main() {
   flova_linux::FileStorage invalidDirectory(filePath);
   CHECK(!invalidDirectory.begin()); // EEXIST alone does not establish a directory.
   {
-    FlovaLinux::Config config = {"mqtts://localhost:8883", "a28cbe21-fd34-4cf6-8f28-8264e90192c7",
+    FlovaLinux::Config config = {"tls://localhost:9444", "a28cbe21-fd34-4cf6-8f28-8264e90192c7",
                                  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", ""};
     FlovaLinux device(config);
+    static int changes = 0;
+    CHECK(device.state() == FlovaLinux::State::Starting);
+    device.onStateChange([](FlovaLinux::State state) {
+      CHECK(state == FlovaLinux::State::Failed);
+      ++changes;
+    });
     CHECK(!device.begin());
+    device.run();
+    CHECK(device.state() == FlovaLinux::State::Failed && changes == 1);
     CHECK(!strcmp(device.lastError(), "storage_begin_failed"));
     CHECK(!device.running());
   }

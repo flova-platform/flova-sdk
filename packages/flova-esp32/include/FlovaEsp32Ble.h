@@ -66,6 +66,7 @@ class FlovaEsp32Ble final {
 #endif
     if (!started_) return;
     client_.run();
+    client_.recoverManaged(network_);
     if (client_.restartRequired() && !customRestart_) ESP.restart();
 #if FLOVA_ENABLE_BLE_CONTROL
     client_.device().bluetoothControls(allowed_);
@@ -74,6 +75,12 @@ class FlovaEsp32Ble final {
   }
   bool provisioning() const { return client_.provisioning(); }
   FlovaLifecycle lifecycle() const { return client_.lifecycle(); }
+  using State = FlovaClient::State;
+  State state() const { return client_.state(); }
+  void onConnected(void (*fn)()) { client_.onConnected(fn); }
+  void onDisconnected(void (*fn)()) { client_.onDisconnected(fn); }
+  void onStateChange(void (*fn)(State)) { client_.onStateChange(fn); }
+  void onError(void (*fn)(const char*)) { client_.onError(fn); }
   bool connected() const { return client_.connected(); }
   const uint8_t* deviceUuid() const { return link_.deviceUuid(); }
   bool networkConnected() const { return client_.networkConnected(); }

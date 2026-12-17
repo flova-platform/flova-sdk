@@ -11,13 +11,15 @@ if rg -n '#include[[:space:]]*[<"](Arduino|ESP|WiFi|FS|LittleFS)' \
   failed=1
 fi
 
-if rg -n '\bString\b|std::(string|vector|map)|\b(new|delete)\b' \
+# A deleted special member (= delete;) does not free memory.
+if rg -n '\bString\b|std::(string|vector|map)|\bnew\b|\bdelete\b[[:space:]]*[^;[:space:]]' \
     packages/flova-embedded-sdk/include; then
   echo "error: portable SDK uses an allocating or Arduino value type" >&2
   failed=1
 fi
 
-if rg -n '\b(dynamic_cast|typeid|throw)[[:space:]<(]' packages examples test; then
+# FlovaSoftApPortal.h contains only HTML/JavaScript literals, including JS throw.
+if rg -n -g '!FlovaSoftApPortal.h' '\b(dynamic_cast|typeid|throw)[[:space:]<(]' packages examples test; then
   echo "error: firmware code uses RTTI or exceptions" >&2
   failed=1
 fi

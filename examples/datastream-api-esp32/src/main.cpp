@@ -11,8 +11,7 @@ const uint8_t RELAY_PIN = 2;
 const uint8_t RGB_PINS[3] = {25, 26, 27}; // Match these to your LED wiring.
 
 FlovaEsp32 client;
-// These human-readable keys are used for declarations and API/configuration.
-// Engine binds them once to compact numeric runtime IDs.
+// Link v3 sends these keys directly. Match them to your template.
 auto temperature = FLOVA_DATASTREAM(client, float, "temperature");
 auto relay = FLOVA_DATASTREAM(client, bool, "relay");
 auto cookMode = FLOVA_DATASTREAM(client, flova::Text, "cook_mode");

@@ -15,10 +15,11 @@ ROOT = Path(__file__).resolve().parents[1]
 def phase_sizes(elf, limits):
     """Use target DWARF layouts, never host pointer sizes or guessed phase sums."""
     names = {'Workspace': 'transport', 'PendingRecords': 'pending_records',
-             'ConfigurationMemory': 'configuration', 'PolicyQueue': 'policy_queue', 'FlovaMqtt': 'mqtt'}
+             'ParameterState': 'parameter', 'FlovaSettingsStore': 'settings_store',
+             'LegacySettings': 'legacy_snapshot'}
     sizes = {}
     info = subprocess.check_output(['readelf', '--debug-dump=info', str(elf)], text=True)
-    for name, size in re.findall(r'DW_AT_name[^\n]*: (\w+)\n[^\n]*DW_AT_byte_size\s*:\s*(\d+)', info):
+    for name, size in re.findall(r'DW_AT_name[^\n]*: (\w+)(?:<\d+>)?\n[^\n]*DW_AT_byte_size\s*:\s*(\d+)', info):
         if name in names:
             key = names[name]
             sizes[key] = max(sizes.get(key, 0), int(size))
@@ -81,11 +82,13 @@ def main():
             # All allocations below are additional to the linked static image.
             # Stock core frees X509 after handshake; it retains its TLS stack.
             connected = (tls['minimum_link_heap'] - tls['x509_context'] +
-                         work['transport'] + work['mqtt'] + work['pending_records'])
+                         work['transport'] + work['pending_records'])
             phases = {
                 'link_handshake': tls['minimum_link_heap'],
                 'connected': connected,
-                'configuration': connected + work['configuration'] + work['policy_queue'],
+                # The staged wire image is also the flash image. ESP8266 records
+                # are at most 2048 bytes; the legacy restore runs separately.
+                'settings': connected + max(2048, work['legacy_snapshot']),
                 'ota': tls['minimum_ota_heap'],
             }
             for phase, required in phases.items():
@@ -93,7 +96,7 @@ def main():
                 if available < required:
                     print(f'  FAIL {phase}: at least {required - available} bytes short')
                     failed = True
-            print('  Bounds exclude pre-existing Wi-Fi, trust-anchor and filesystem heap; '
+            print('  Bounds exclude dynamic slots, current and staged text, Wi-Fi, trust-anchor and filesystem heap; '
                   'hardware acceptance remains required')
     return int(failed)
 

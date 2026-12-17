@@ -46,8 +46,6 @@ void setup() {
   pinMode(TOUCH_PIN, INPUT);
   pinMode(LED_PIN, OUTPUT);
   FLOVA_ON_WRITE(led, writeLed);
-  led.offline(flova::OfflinePolicy::KeepLatest);
-  touch.offline(flova::OfflinePolicy::KeepLatest);
 
   device.setFirmwareTarget("esp8266-touch-test-ota");
   device.enableOta(true);

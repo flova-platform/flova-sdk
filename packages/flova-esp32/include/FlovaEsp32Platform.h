@@ -7,7 +7,10 @@
 #include <HTTPClient.h>
 #include <Update.h>
 #endif
+#include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <mbedtls/ssl.h>
+#include <mbedtls/x509.h>
 #include <atomic>
 #include <sdkconfig.h>
 #include <esp_ota_ops.h>
@@ -64,15 +67,15 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
     txLength_.store(0);
     linkCancel_.store(false);
     generation_.fetch_add(1);
+    openFailure_.store(OpenFailure::Unknown);
     linkOpenStatus_.store(LinkOpenStatus::Opening);
     if (!linkTask_ &&
         xTaskCreate(runLinkTask, "flova-link", kLinkTaskStackBytes, this,
                     1, &linkTask_) != pdPASS) {
-      resourceUnavailable_ = true;
+      openFailure_.store(OpenFailure::Memory);
       linkOpenStatus_.store(LinkOpenStatus::Failed);
       return false;
     }
-    resourceUnavailable_ = false;
     return true;
   }
 
@@ -85,7 +88,16 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
     generation_.fetch_add(1);
     linkCancel_.store(true);
   }
-  bool resourceRecoveryRequired() const override { return resourceUnavailable_; }
+  bool resourceRecoveryRequired() const override { return openFailure_.load() == OpenFailure::Memory; }
+  const char* linkError() const override {
+    switch (openFailure_.load()) {
+      case OpenFailure::Dns: return "link_dns_failed";
+      case OpenFailure::Network: return "link_tcp_failed";
+      case OpenFailure::Memory: return "insufficient_tls_heap";
+      case OpenFailure::Tls: return "link_tls_failed";
+      default: return "link_open_failed";
+    }
+  }
   bool linkWriteBusy() const override { return txLength_.load() != 0; }
 
   bool submitLinkWrite(const uint8_t* data, size_t length) override {
@@ -303,15 +315,28 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
         // TLS. Calling setTimeout() here would apply socket options to the
         // uninitialized TLS descriptor on this Arduino ESP32 core.
         const uint32_t started = millis();
+        errno = 0;
         bool ok = !self->linkCancel_.load() &&
                   client.connect(self->linkHost_, self->linkPort_, 5000);
         // Arduino ESP32's TLS connect already enables TCP_NODELAY; do not
         // repeat the socket option operation after the handshake.
         if (!ok && !self->linkCancel_.load() &&
             generation == self->generation_.load()) {
-#if FLOVA_LOGGING_ENABLED && FLOVA_LOG_LEVEL >= FLOVA_LOG_LEVEL_WARN
+          const int socketError = errno;
           char detail[96] = {};
           const int native = client.lastError(detail, sizeof(detail));
+          // The hostname overload can return before updating lastError on DNS
+          // failure. Recheck only on failure, here on the worker thread.
+          IPAddress address;
+          OpenFailure failure = OpenFailure::Unknown;
+          if (!WiFi.hostByName(self->linkHost_, address)) failure = OpenFailure::Dns;
+          else if (native == MBEDTLS_ERR_SSL_ALLOC_FAILED || native == MBEDTLS_ERR_X509_ALLOC_FAILED)
+            failure = OpenFailure::Memory;
+          else if (native == -1 && (socketError == ENETUNREACH || socketError == EHOSTUNREACH))
+            failure = OpenFailure::Network;
+          else if (native < -1) failure = OpenFailure::Tls;
+          self->openFailure_.store(failure);
+#if FLOVA_LOGGING_ENABLED && FLOVA_LOG_LEVEL >= FLOVA_LOG_LEVEL_WARN
           FLOVA_SERIAL_PRINTF_WARN("[flova] Link open failed generation=%lu native=%d elapsed_ms=%lu\n",
                                    static_cast<unsigned long>(generation), native,
                                    static_cast<unsigned long>(millis() - started));
@@ -391,7 +416,8 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
   // The Link worker publishes Idle/Failed after its last write. OTA may then
   // borrow tx_ until completion; startLink rejects that entire interval.
   uint8_t tx_[526] = {};
-  bool resourceUnavailable_ = false;
+  enum class OpenFailure : uint8_t { Unknown, Dns, Network, Memory, Tls };
+  std::atomic<OpenFailure> openFailure_{OpenFailure::Unknown};
   char linkHost_[128] = {};
   uint16_t linkPort_ = 0;
 };

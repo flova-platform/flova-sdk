@@ -33,7 +33,7 @@ class FlovaEsp32LocalControl final {
     const uint8_t* uuid = board.deviceUuid();
     // The owner's phone can be offline while the board is still connected.
     bool available = allowed_[0] && uuid && status.runtimeReady &&
-        status.configurationGeneration && !status.maintenance &&
+        !status.maintenance &&
         !board.restartRequired() && !board.provisioning();
 #ifndef FLOVA_NIMBLE_CONTROL
     available = available && !status.linkConnected;

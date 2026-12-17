@@ -90,6 +90,11 @@ class FlovaEsp32DualProvisioning final : public FlovaProvisioningAdapter {
 class FlovaEsp32DualNetwork final : public FlovaNetworkRuntime {
  public:
   explicit FlovaEsp32DualNetwork(FlovaEsp32Storage& storage) : storage_(storage), stored_(storage) {}
+  void recoverStation(bool reset) {
+    if (WiFi.getMode() & WIFI_MODE_AP) return;
+    WiFi.disconnect(reset, false);
+    begin();
+  }
   bool begin() override {
     flova::WifiRuntimeData wifi = {};
     return storage_.read("wifi", &wifi, sizeof(wifi)) ? stored_.begin() : platform_.begin();

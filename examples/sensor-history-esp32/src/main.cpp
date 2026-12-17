@@ -8,13 +8,7 @@ auto temperature = FLOVA_DATASTREAM(device, float, "temperature");
 
 void setup() {
   Serial.begin(115200);
-  // Explicit opt-ins: latest-value persistence and bounded offline history.
-  temperature.persist(flova::PersistencePolicy::Deferred, 30000);
-  flova::HistoryRetentionPolicy history;
-  history.minimumIntervalMs = 60000;
-  history.maximumRecords = 4;
-  history.maximumAgeSeconds = 3600;
-  temperature.offline(flova::OfflinePolicy::StoreHistory).retention(history);
+  // Samples are sent only while connected.
   if (!device.begin()) {
     Serial.print("Startup failed: "); Serial.println(device.lastError());
   }

@@ -7,11 +7,10 @@ cd "$repo_dir"
 paths="
 packages/flova-embedded-sdk/include/FlovaDevice.h
 packages/flova-embedded-sdk/include/FlovaLinkMessages.h
-packages/flova-embedded-sdk/include/FlovaConfigurationInstaller.h
+packages/flova-embedded-sdk/include/FlovaSha256.h
 packages/flova-arduino/include/FlovaArduino.h
-packages/flova-arduino/include/FlovaLinkConfigurationStorage.h
 packages/flova-arduino/include/adapters/ArduinoDeviceLink.h
-protocol/generated/firmware
+packages/flova-embedded-sdk/include/FlovaLinkPayload.h
 "
 
 failed=0
@@ -19,7 +18,7 @@ check() {
   label=$1
   pattern=$2
   if rg -n -e "$pattern" $paths; then
-    echo "error: Link/configuration hot path forbids $label" >&2
+    echo "error: Link hot path forbids $label" >&2
     failed=1
   fi
 }
@@ -28,7 +27,7 @@ check dynamic_json 'DynamicJsonDocument|JsonDocument|ArduinoJson|deserializeJson
 # Deleted special member declarations are part of the ownership contract.
 check heap_allocation '\b(malloc|calloc|realloc|free)[[:space:]]*\(|\bnew\b|\bdelete\b[[:space:]]*[^;[:space:]]'
 check dynamic_container 'std::(vector|map|string)|\b(vector|map)<'
-check generic_cbor_tree 'CborValue|CborParser|nlohmann'
+check generic_json_tree 'nlohmann'
 check unconditional_yield '(^|[^_[:alnum:]])yield[[:space:]]*\('
 
 if rg -n 'websocket_[.]handshake[[:space:]]*\(|[.]openLink[[:space:]]*\(' \

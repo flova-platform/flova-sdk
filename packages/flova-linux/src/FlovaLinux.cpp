@@ -202,6 +202,12 @@ bool FileStorage::pathFor(const char* key, char* output, size_t capacity) const 
   return true;
 }
 
+size_t FileStorage::recordSize(const char* key) {
+  char path[sizeof(directory_) + 128] = {};
+  struct stat info = {};
+  return pathFor(key, path, sizeof(path)) && !stat(path, &info) ? info.st_size : 0;
+}
+
 bool FileStorage::read(const char* key, void* output, size_t size) {
   char path[sizeof(directory_) + 128] = {};
   if (!pathFor(key, path, sizeof(path)) || !output) return false;

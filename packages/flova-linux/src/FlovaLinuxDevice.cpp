@@ -4,6 +4,7 @@
 
 #include <FlovaArduinoPlatform.h>
 #include <FlovaEntropy.h>
+#include <FlovaSdkVersion.h>
 #include <adapters/ArduinoFlovaLink.h>
 
 #include "FlovaLinuxPlatform.h"
@@ -33,10 +34,11 @@ FlovaLinux::Config configFromEnvironment() {
 }  // namespace
 
 struct FlovaLinux::Impl::State {
-  explicit State(const Config& input)
+  State(const Config& input, FlovaSettingsStore::ErrorHandler& handler)
       : config(input),
         storage(input.stateDirectory),
-        device(link, storage, clock, logger) {}
+        device(link, storage, clock, logger), settings(device, storage, handler) {}
+  ~State() { link.setSettingsHandler(nullptr, nullptr); }
 
   Config config;
   Entropy entropy;
@@ -46,11 +48,17 @@ struct FlovaLinux::Impl::State {
   flova_linux::Clock clock;
   flova_linux::Logger logger;
   flova::Device device;
+  FlovaManagedRegistry registry{device};
+  uint16_t heartbeatSequence = 0;
+  FlovaSettingsStore settings;
+  uint64_t nextHeartbeat = 0;
+  uint32_t failures = 0;
+  bool online = false;
   bool started = false;
   const char* error = "";
 };
 
-FlovaLinux::Impl::Impl(const Config& config) : state_(new State(config)) {}
+FlovaLinux::Impl::Impl(const Config& config) : state_(new State(config, errorHandler)) {}
 FlovaLinux::Impl::~Impl() { delete state_; }
 
 bool FlovaLinux::Impl::begin() {
@@ -67,6 +75,7 @@ bool FlovaLinux::Impl::begin() {
     state.error = "storage_begin_failed";
     return false;
   }
+  state.settings.attach(state.link);
   state.link.setConnectionAllowed(true);
   if (!state.device.begin()) {
     state.error = "device_begin_failed";
@@ -77,73 +86,65 @@ bool FlovaLinux::Impl::begin() {
 }
 
 void FlovaLinux::Impl::run() {
-  if (state_->started) state_->device.run();
+  State& state = *state_;
+  if (!state.started) return;
+  const uint64_t now = state.clock.milliseconds();
+  if (state.link.connected() && now >= state.nextHeartbeat) {
+    FlovaLinkHeartbeat heartbeat = {};
+    if (!++state.heartbeatSequence) ++state.heartbeatSequence;
+    heartbeat.messageId = state.heartbeatSequence;
+    heartbeat.configurationGeneration = state.settings.revision();
+    heartbeat.uptimeMs = static_cast<uint32_t>(now);
+    strcpy(heartbeat.firmwareVersion, FLOVA_SDK_VERSION);
+    strcpy(heartbeat.firmwareTarget, "linux");
+    strcpy(heartbeat.otaBootLayoutVersion, "none");
+    if (state.link.publishHeartbeat(heartbeat)) state.nextHeartbeat = now + 30000;
+  }
+  state.device.run();
+  if (state.online != connected()) {
+    state.online = connected();
+    if (!state.online) state.nextHeartbeat = 0;
+    auto callback = state.online ? connectedHandler : disconnectedHandler;
+    if (callback) callback();
+  }
+  if (state.failures != state.link.connectionFailures()) {
+    state.failures = state.link.connectionFailures();
+    if (errorHandler) errorHandler(state.link.connectionError());
+  }
 }
 
 bool FlovaLinux::Impl::connected() const { return state_->link.connected(); }
 bool FlovaLinux::Impl::ready() const { return state_->device.ready(); }
 bool FlovaLinux::Impl::running() const { return state_->started; }
-const char* FlovaLinux::Impl::lastError() const { return state_->error; }
+const char* FlovaLinux::Impl::lastError() const {
+  return state_->error[0] ? state_->error : state_->link.connectionError();
+}
 flova::Device& FlovaLinux::Impl::device() { return state_->device; }
 
-template <typename T>
-flova::WriteResult FlovaLinux::Impl::write(const char* key, const T& value) {
-  return state_->device.datastream<T>(key).write(value);
-}
-
-template <typename T>
-bool FlovaLinux::Impl::hasValue(const char* key) const {
-  return state_->device.datastream<T>(key).hasValue();
-}
-
-template <typename T>
-T FlovaLinux::Impl::value(const char* key) const {
-  return state_->device.datastream<T>(key).value();
-}
-
-template <typename T>
-flova::WriteResult FlovaLinux::Impl::report(const char* key, const T& value,
-                                            flova::Origin origin) {
-  return state_->device.datastream<T>(key).report(value, origin);
-}
-
-template <typename T>
-bool FlovaLinux::Impl::onWrite(const char* key, flova::ValueType,
-                               FlovaDatastreamBinding<T>& binding) {
-  return binding.attach(state_->device.datastream<T>(key));
-}
-
-template flova::WriteResult FlovaLinux::Impl::write<bool>(const char*, const bool&);
-template flova::WriteResult FlovaLinux::Impl::write<int64_t>(const char*, const int64_t&);
-template flova::WriteResult FlovaLinux::Impl::write<float>(const char*, const float&);
-template flova::WriteResult FlovaLinux::Impl::write<double>(const char*, const double&);
-template flova::WriteResult FlovaLinux::Impl::write<flova::Text>(const char*, const flova::Text&);
-template bool FlovaLinux::Impl::hasValue<bool>(const char*) const;
-template bool FlovaLinux::Impl::hasValue<int64_t>(const char*) const;
-template bool FlovaLinux::Impl::hasValue<float>(const char*) const;
-template bool FlovaLinux::Impl::hasValue<double>(const char*) const;
-template bool FlovaLinux::Impl::hasValue<flova::Text>(const char*) const;
-template bool FlovaLinux::Impl::value<bool>(const char*) const;
-template int64_t FlovaLinux::Impl::value<int64_t>(const char*) const;
-template float FlovaLinux::Impl::value<float>(const char*) const;
-template double FlovaLinux::Impl::value<double>(const char*) const;
-template flova::Text FlovaLinux::Impl::value<flova::Text>(const char*) const;
-template flova::WriteResult FlovaLinux::Impl::report<bool>(const char*, const bool&, flova::Origin);
-template flova::WriteResult FlovaLinux::Impl::report<int64_t>(const char*, const int64_t&, flova::Origin);
-template flova::WriteResult FlovaLinux::Impl::report<float>(const char*, const float&, flova::Origin);
-template flova::WriteResult FlovaLinux::Impl::report<double>(const char*, const double&, flova::Origin);
-template flova::WriteResult FlovaLinux::Impl::report<flova::Text>(const char*, const flova::Text&, flova::Origin);
-template bool FlovaLinux::Impl::onWrite<bool>(const char*, flova::ValueType, FlovaDatastreamBinding<bool>&);
-template bool FlovaLinux::Impl::onWrite<int64_t>(const char*, flova::ValueType, FlovaDatastreamBinding<int64_t>&);
-template bool FlovaLinux::Impl::onWrite<float>(const char*, flova::ValueType, FlovaDatastreamBinding<float>&);
-template bool FlovaLinux::Impl::onWrite<double>(const char*, flova::ValueType, FlovaDatastreamBinding<double>&);
-template bool FlovaLinux::Impl::onWrite<flova::Text>(const char*, flova::ValueType, FlovaDatastreamBinding<flova::Text>&);
 
 FlovaLinux::FlovaLinux() : FlovaLinux(configFromEnvironment()) {}
 FlovaLinux::FlovaLinux(const Config& config) : impl_(new Impl(config)) {}
 FlovaLinux::~FlovaLinux() { delete impl_; }
-bool FlovaLinux::begin() { return impl_->begin(); }
-void FlovaLinux::run() { impl_->run(); }
+FlovaLinux::State FlovaLinux::state() const {
+  if (!running()) return *lastError() ? State::Failed : State::Starting;
+  if (ready()) return State::Online;
+  return *lastError() ? State::Retrying : State::ConnectingCloud;
+}
+void FlovaLinux::notifyState() {
+  const State current = state();
+  if (current == previousState_) return;
+  previousState_ = current;
+  if (stateHandler_) stateHandler_(current);
+}
+bool FlovaLinux::begin() {
+  const bool started = impl_->begin();
+  notifyState();
+  return started;
+}
+void FlovaLinux::run() {
+  impl_->run();
+  notifyState();
+}
 bool FlovaLinux::connected() const { return impl_->connected(); }
 bool FlovaLinux::ready() const { return impl_->ready(); }
 bool FlovaLinux::running() const { return impl_->running(); }

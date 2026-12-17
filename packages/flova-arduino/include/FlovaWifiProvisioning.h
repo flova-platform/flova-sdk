@@ -119,7 +119,7 @@ inline bool parseWifiProvisioningHandoff(const char* json, size_t length,
   }
   const uint8_t required = credentialsOnly ? 1 : (wifiOutput ? 13 : 12);
   if ((seen & required) != required || (!credentialsOnly && (!output.linkUrl[0] || !output.token[0])) || (wifiOutput && !wifi.ssid[0])) return false;
-  if (!credentialsOnly && strncmp(output.linkUrl, "mqtts://", 8) != 0) return false;
+  if (!credentialsOnly && strncmp(output.linkUrl, "tls://", 6) != 0) return false;
   if (wifiOutput) *wifiOutput = wifi;
   return true;
 }

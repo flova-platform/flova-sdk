@@ -6,17 +6,23 @@ namespace flova {
 enum class ProvisioningStatus : uint8_t { Idle, Bootstrapping, Committing, Ready, Failed };
 enum class ProvisioningPoll : uint8_t { Pending, Complete, Failed };
 
+// Preserve the v1 provisioning record layout across SDK upgrades.
+#ifndef FLOVA_PROVISIONING_V1_FIELD_BYTES
+#define FLOVA_PROVISIONING_V1_FIELD_BYTES 128
+#endif
+static constexpr size_t kProvisioningFieldBytes = FLOVA_PROVISIONING_V1_FIELD_BYTES;
+
 struct ProvisioningRequest {
-  char engineUrl[kMaxText], token[kMaxText], hardwareId[kMaxText], boardType[kMaxText], firmwareTarget[kMaxText];
+  char engineUrl[kProvisioningFieldBytes], token[kProvisioningFieldBytes], hardwareId[kProvisioningFieldBytes], boardType[kProvisioningFieldBytes], firmwareTarget[kProvisioningFieldBytes];
   ProvisioningRequest() { engineUrl[0] = token[0] = hardwareId[0] = boardType[0] = firmwareTarget[0] = 0; }
 };
 struct ProvisioningSession {
   uint32_t schemaVersion;
-  char deviceId[kMaxText], organizationId[kMaxText], templateVersionId[kMaxText];
-  char linkUrl[kMaxText], secret[kMaxText];
+  char deviceId[kProvisioningFieldBytes], organizationId[kProvisioningFieldBytes], templateVersionId[kProvisioningFieldBytes];
+  char linkUrl[kProvisioningFieldBytes], secret[kProvisioningFieldBytes];
   uint64_t serverUtcMs;
   ProvisioningSession() : schemaVersion(0), serverUtcMs(0) { deviceId[0] = organizationId[0] = templateVersionId[0] = linkUrl[0] = secret[0] = 0; }
-  bool valid() const { return schemaVersion == 1 && deviceId[0] && strncmp(linkUrl, "mqtts://", 8) == 0 && secret[0]; }
+  bool valid() const { return schemaVersion == 1 && deviceId[0] && strncmp(linkUrl, "tls://", 6) == 0 && secret[0]; }
 };
 
 class LinkBootstrapClient {

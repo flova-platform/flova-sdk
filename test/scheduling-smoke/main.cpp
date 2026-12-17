@@ -58,9 +58,8 @@ bool check(bool passed, const char* name) {
 }
 bool runChecks() {
   auto relay = device.datastream<bool>("memory_only");
-  relay.onWrite(onWrite).scheduling(flova::Scheduling::CloudOnly);
-  if (!check(device.begin() && device.scheduling(1) == flova::Scheduling::CloudOnly,
-             "cloud_permission_is_explicit")) return false;
+  relay.onWrite(onWrite);
+  if (!check(device.begin(), "local_runtime_started")) return false;
   storage.calls = 0;
   if (!check(timers.daily(12, 0, "UTC0", timerAction), "local_timer_registered")) return false;
   timers.run();
@@ -86,7 +85,7 @@ bool runChecks() {
   flova::Scheduler fresh(clockSource);
   fresh.run();
   if (!check(callbacks == 3, "new_runtime_has_no_restored_timers")) return false;
-  for (uint8_t code : {0x15, 0x16, 0x24, 0x2b, 0x2c, 0x30, 0x31, 0x32})
+  for (uint8_t code : {0x15, 0x16, 0x24, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f})
     if (!check(!flova::link::isKnownMessageType(code), "schedule_transfer_opcode_retired")) return false;
   return check(storage.calls == 0, "local_timers_zero_storage_operations");
 }

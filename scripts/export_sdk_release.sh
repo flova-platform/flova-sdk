@@ -31,16 +31,6 @@ cp "$release_dir/extras/platformio/esp32/src/main.cpp" "$output_dir/extras/platf
 cp "$release_dir/extras/platformio/esp8266/platformio.ini" "$output_dir/extras/platformio/esp8266/"
 cp "$release_dir/extras/platformio/esp8266/src/main.cpp" "$output_dir/extras/platformio/esp8266/src/"
 cp "$repo_dir/LICENSE" "$output_dir/"
-cp "$repo_dir/third_party/zcbor/LICENSE" "$output_dir/extras/zcbor-LICENSE"
-cp "$repo_dir/third_party/zcbor/UPSTREAM.md" "$output_dir/extras/zcbor-UPSTREAM.md"
-cp "$repo_dir/third_party/coremqtt/LICENSE" "$output_dir/extras/coreMQTT-LICENSE"
-cp "$repo_dir/third_party/coremqtt/README.flova.md" "$output_dir/extras/coreMQTT-UPSTREAM.md"
-cp "$repo_dir/third_party/coremqtt/source/"*.c "$output_dir/src/"
-cp "$repo_dir/third_party/coremqtt/source/include/"*.h "$output_dir/src/"
-mkdir -p "$output_dir/src/private"
-cp "$repo_dir/third_party/coremqtt/source/include/private/"*.h "$output_dir/src/private/"
-cp "$repo_dir/third_party/coremqtt/source/interface/"*.h "$output_dir/src/"
-cp "$repo_dir/third_party/coremqtt/config/core_mqtt_config.h" "$output_dir/src/"
 
 cp "$repo_dir/packages/flova-embedded-sdk/include/"*.h "$output_dir/src/"
 cp "$repo_dir/packages/flova-arduino/include/"*.h "$output_dir/src/"
@@ -48,13 +38,3 @@ cp "$repo_dir/packages/flova-arduino/include/adapters/"*.h "$output_dir/src/adap
 cp "$repo_dir/packages/flova-esp32/include/"*.h "$output_dir/src/"
 cp "$repo_dir/packages/flova-esp32/src/"*.cpp "$output_dir/src/"
 cp "$repo_dir/packages/flova-esp8266/include/"*.h "$output_dir/src/"
-cp "$repo_dir/protocol/generated/firmware/include/"*.h "$output_dir/src/"
-cp "$repo_dir/protocol/generated/firmware/src/"*.c "$output_dir/src/"
-cp "$repo_dir/third_party/zcbor/include/"*.h "$output_dir/src/"
-# Include upstream implementations as non-compilable fragments. Arduino and
-# PlatformIO compile only the wrappers, so no consumer flag controls the wire.
-for source in common encode decode print; do
-  cp "$repo_dir/third_party/zcbor/src/zcbor_$source.c" "$output_dir/src/zcbor_$source.inc"
-  sed "s|../src/zcbor_$source.c|zcbor_$source.inc|" \
-    "$repo_dir/third_party/zcbor/flova/zcbor_$source.c" > "$output_dir/src/zcbor_$source.c"
-done

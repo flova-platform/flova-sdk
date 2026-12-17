@@ -25,8 +25,7 @@ FlovaEsp8266Identity identity("custom_arduino_esp8266");
 FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
                    clock, logger, entropy, hardware);
 ESP8266WebServer server(80);
-// The key is used for SDK declarations and Engine configuration. Device Link
-// later uses the server-assigned numeric ID, not this string on every frame.
+// Match the case-sensitive key in the published device template.
 auto relay = FLOVA_DATASTREAM(client, bool, "LED");
 }
 

@@ -7,8 +7,6 @@ from pathlib import Path
 
 
 LINK_LIMITS = (
-    ("FlovaMqtt::connect", re.compile(r"FlovaMqtt::connect\("), 192),
-    ("ArduinoDeviceLink::startMqttSession", re.compile(r"ArduinoDeviceLink::startMqttSession\("), 384),
     ("ArduinoDeviceLink::loop", re.compile(r"ArduinoDeviceLink::loop\("), 224),
 )
 
@@ -21,40 +19,25 @@ ESP8266_LIMITS = LINK_LIMITS + (
     ("ManagedClaim::accept", re.compile(r"ManagedClaim::accept\("), 384),
     ("startManagedClaim", re.compile(r"FlovaClient::startManagedClaim\("), 128),
     ("completeBootstrap", re.compile(r"completeBootstrap\("), 384),
-    ("drainConfiguration", re.compile(r"drainConfiguration\("), 384),
-    ("startConfigurationRestore", re.compile(r"startConfigurationRestore\("), 256),
-    ("stepConfigurationWork", re.compile(r"stepConfigurationWork\(\)"), 256),
-    ("stepConfigurationCandidate", re.compile(r"stepConfigurationCandidate\(\)"), 256),
-    ("stepConfigurationDigest", re.compile(r"stepConfigurationDigest\(\)"), 256),
-    ("stepConfigurationSemantic", re.compile(r"stepConfigurationSemantic\(\)"), 256),
-    ("stepConfigurationReferences", re.compile(r"stepConfigurationReferences\(\)"), 256),
-    ("stepConfigurationApply", re.compile(r"stepConfigurationApply\(\)"), 256),
-    ("validateConfigurationUnit", re.compile(r"validateConfigurationUnit\("), 256),
-    ("finishConfigurationApply", re.compile(r"finishConfigurationApply\(\)"), 256),
-    ("finishConfigurationVerification", re.compile(r"finishConfigurationVerification\(\)"), 256),
+    ("FlovaClient::recoverManaged", re.compile(r"FlovaClient::recoverManaged\("), 96),
+    ("ArduinoDeviceLink::receiveFrames", re.compile(r"ArduinoDeviceLink::receiveFrames\("), 96),
+    ("ArduinoDeviceLink::handleFrame", re.compile(r"ArduinoDeviceLink::handleFrame\("), 384),
+    ("FlovaSettingsStore::stage", re.compile(r"FlovaSettingsStore::stage\("), 288),
+    ("FlovaSettingsStore::installSettings", re.compile(r"FlovaSettingsStore::installSettings\("), 64),
+    ("FlovaSettingsStore::receive", re.compile(r"FlovaSettingsStore::receive\("), 96),
     ("processOta", re.compile(r"FlovaClient::processOta\(\)"), 512),
-    ("sendSchedulingDeclarations", re.compile(r"sendSchedulingDeclarations\(\)"), 512),
-    ("handleCommand", re.compile(r"handleCommand\("), 512),
     ("dispatchPendingFrame", re.compile(r"dispatchPendingFrame\(\)"), 256),
     ("Device::receive", re.compile(r"Device::receive\(const flova::Message&\)"), 128),
+    ("Device::apply", re.compile(r"Device::apply\("), 128),
     ("ArduinoFlovaLink::accept", re.compile(r"ArduinoFlovaLink::accept\("), 64),
-    ("Device::reserveCommand", re.compile(r"Device::reserveCommand\("), 384),
-    ("Device::replyStorageUnavailable", re.compile(r"Device::replyStorageUnavailable\("), 384),
-    ("CommandOutcomes::store", re.compile(r"CommandOutcomes::store\("), 128),
-    ("Device::publishBatch", re.compile(r"Device::publishBatch\("), 128),
-    ("ArduinoFlovaLink::sendStateBatch", re.compile(r"ArduinoFlovaLink::sendStateBatch\("), 512),
+    ("Device::acknowledge", re.compile(r"Device::acknowledge\("), 320),
+    ("Device::replyQueueFull", re.compile(r"Device::replyQueueFull\("), 320),
+    ("Device::fillReply", re.compile(r"Device::fillReply\("), 128),
+    ("Device::flushResults", re.compile(r"Device::flushResults\("), 64),
+    ("Device::publish", re.compile(r"Device::publish\("), 384),
+    ("ArduinoFlovaLink::send", re.compile(r"ArduinoFlovaLink::send\("), 512),
     ("ArduinoDeviceLink::publishState", re.compile(r"ArduinoDeviceLink::publishState\("), 384),
 )
-
-OPTIONAL_LIMITS = {
-    "sendSchedulingDeclarations",
-    "handleCommand",
-    # With schedule restoration removed, these are inlined into the checked
-    # stepConfigurationWork frame (confirmed by the linked symbol table).
-    "stepConfigurationSemantic",
-    "finishConfigurationApply",
-}
-
 
 PROFILES = {
     'firmware-esp32': LINK_LIMITS,
@@ -92,11 +75,8 @@ def main() -> int:
         for name, _, limit in limits:
             actual = usages[name]
             if actual < 0:
-                if name in OPTIONAL_LIMITS:
-                    print(f"{target} {name}: inlined (caller frame checked)")
-                else:
-                    print(f"missing {target} stack-usage record: {name}")
-                    failed = True
+                print(f"missing {target} stack-usage record: {name}")
+                failed = True
             elif actual > limit:
                 print(f"{target} stack frame too large: {name} uses {actual} bytes (limit {limit})")
                 failed = True

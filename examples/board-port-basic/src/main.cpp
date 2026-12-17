@@ -1,10 +1,6 @@
 #include <FlovaCustomCode.h>
 
-// Portable custom-board contract. Replace the four services below with your
-// MCU HAL, RTOS, PLC SDK, Ethernet/cellular modem, or gateway transport.
-
-// A board port only supplies these four small services. They may wrap STM32
-// HAL, FreeRTOS, a PLC SDK, Ethernet, cellular, BLE, LoRaWAN, or a gateway.
+// Replace these four stubs with your transport, storage, clock and logger.
 class BoardLink : public flova::Link {
  public:
   explicit BoardLink(uint32_t bootNonce) : bootNonce_(bootNonce) {}
@@ -42,8 +38,7 @@ class BoardStorage : public flova::Storage {
 class BoardClock : public flova::Clock { public: uint64_t milliseconds() const override { return 0; } };
 class BoardLogger : public flova::Logger { public: void log(const char*) override {} };
 
-// A production board supplies a fresh non-zero hardware-random value on every
-// boot. This fixed value keeps the host compile contract deterministic.
+// Generate a fresh, nonzero random nonce on each boot in production.
 BoardLink link(0x43555354UL);
 BoardStorage storage;
 BoardClock clockSource;
@@ -52,30 +47,17 @@ flova::Device flovaDevice(link, storage, clockSource, logger);
 auto relay = FLOVA_DATASTREAM(flovaDevice, bool, "relay");
 
 static flova::WriteResult setRelay(void* context, bool enabled) {
-  // This is the command path for local writes, user commands, schedules, and
-  // cloud automations. Replace it with the board's safe hardware operation.
+  // Apply the output here and reject the write if the hardware fails.
   (void)context;
   (void)enabled;
   return flova::WriteResult::accept();
 }
 
 int main() {
-  // Board ports select fixed capacities in their build profile. Storage errors
-  // remain explicit; there is no cross-feature storage allocator.
-  // FLOVA_ON_WRITE() receives commands. FLOVA_REPORT() would be used for sensor
-  // readings or hardware changes that happened outside this callback.
-  FLOVA_ON_WRITE(relay, setRelay, nullptr)
-      .offline(flova::OfflinePolicy::KeepLatest);
-
-  // begin() binds the human-readable key to the transport's numeric ID,
-  // restores bounded persistent state, and starts the supplied Link.
+  FLOVA_ON_WRITE(relay, setRelay, nullptr);
   if (!flovaDevice.begin()) return 1;
 
-  // This is a local application write. Engine automation can issue an
-  // equivalent remote write and will use setRelay() above.
+  // Local and remote writes use the same handler.
   FLOVA_WRITE(relay, true);
-
-  // Device::run() is the ownership boundary where queued transport work is
-  // applied. Never perform GPIO writes from a socket callback.
   for (;;) flovaDevice.run();
 }

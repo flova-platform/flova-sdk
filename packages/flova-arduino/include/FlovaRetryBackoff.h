@@ -11,6 +11,8 @@ class RetryBackoff {
     return result;
   }
   void reset() { delay_ = 1000; }
+  // Limit retries to four seconds after a successful round trip.
+  void confirmed() { if (delay_ > 4000) delay_ = 4000; }
  private:
   uint32_t delay_ = 1000;
 };

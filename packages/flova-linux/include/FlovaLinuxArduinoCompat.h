@@ -1,8 +1,6 @@
 #pragma once
 
-// Private compatibility surface for the shared bounded Device Link codec.
-// Linux does not expose Arduino APIs to applications; this header only lets
-// the already-tested codec use the same monotonic clock and log macros.
+// POSIX clock and logging helpers for the shared Link adapter.
 #include <stdint.h>
 #include <stdio.h>
 #include <time.h>

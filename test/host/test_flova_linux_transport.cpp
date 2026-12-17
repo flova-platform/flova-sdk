@@ -18,6 +18,7 @@ bool resolverReturned = false;
 std::string resolvedHost;
 std::vector<uint8_t> received;
 size_t receivedOffset = 0;
+bool peerClosed = false;
 
 void blockResolver() {
   std::lock_guard<std::mutex> lock(resolverMutex);
@@ -48,7 +49,7 @@ void waitUntil(Predicate ready) {
 }
 
 void connectPlatform(LinuxPlatform& platform) {
-  assert(platform.startLink("test.invalid", 8883));
+  assert(platform.startLink("test.invalid", 9444));
   waitUntil([&]() {
     const auto status = platform.pollLink();
     assert(status != FlovaLinkOpenStatus::Failed);
@@ -83,7 +84,9 @@ extern "C" int __wrap_getaddrinfo(const char* host, const char* service,
 extern "C" int __wrap_connect(int, const struct sockaddr*, socklen_t) { return 0; }
 extern "C" int __wrap_SSL_connect(SSL*) { return 1; }
 extern "C" int __wrap_SSL_shutdown(SSL*) { return 1; }
-extern "C" int __wrap_SSL_get_error(const SSL*, int) { return SSL_ERROR_WANT_READ; }
+extern "C" int __wrap_SSL_get_error(const SSL*, int) {
+  return peerClosed ? SSL_ERROR_ZERO_RETURN : SSL_ERROR_WANT_READ;
+}
 extern "C" int __wrap_SSL_read(SSL*, void* output, int capacity) {
   if (receivedOffset == received.size()) return -1;
   const size_t count = std::min(static_cast<size_t>(capacity),
@@ -93,8 +96,8 @@ extern "C" int __wrap_SSL_read(SSL*, void* output, int capacity) {
   return static_cast<int>(count);
 }
 
-int main(int argc, char** argv) {
-  if (argc == 1 || !strcmp(argv[1], "receive")) {
+int main() {
+  {
     LinuxPlatform platform;
     connectPlatform(platform);
     // Exact capacity previously wrapped both indexes to zero and hid all bytes.
@@ -114,41 +117,47 @@ int main(int argc, char** argv) {
     for (size_t i = 0; i < received.size(); ++i)
       assert(platform.read() == static_cast<uint8_t>(i + 7));
     assert(platform.read() == -1);
+    received = {7, 3, 0, 1, 0, 0, 0};
+    receivedOffset = 0;
+    peerClosed = true;
+    for (auto byte : received) assert(platform.read() == byte);
+    assert(platform.read() == -1 && platform.linkClosed());
+    peerClosed = false;
   }
-  if (argc == 1 || !strcmp(argv[1], "resolver")) {
+  {
     LinuxPlatform platform;
-    if (platform.startLink(std::string(256, 'x').c_str(), 8883)) return 1;
+    if (platform.startLink(std::string(256, 'x').c_str(), 9444)) return 1;
     blockResolver();
-    assert(platform.startLink("old.invalid", 8883));
+    assert(platform.startLink("old.invalid", 9444));
     waitForResolver(resolverEntered);
     assert(platform.pollLink() == FlovaLinkOpenStatus::InProgress);
     platform.closeLink(); // Must return while getaddrinfo is still blocked.
     assert(platform.pollLink() == FlovaLinkOpenStatus::Failed);
     // Repeated reconnects cannot spawn more workers while the slot is occupied.
     for (int i = 0; i < 100; ++i)
-      assert(!platform.startLink("new.invalid", 8883));
+      assert(!platform.startLink("new.invalid", 9444));
     releaseResolver();
     waitForResolver(resolverReturned);
     assert(resolvedHost == "old.invalid");
     assert(platform.pollLink() == FlovaLinkOpenStatus::Failed);
-    waitUntil([&]() { return platform.startLink("new.invalid", 8883); });
+    waitUntil([&]() { return platform.startLink("new.invalid", 9444); });
     waitUntil([&]() {
       const auto status = platform.pollLink();
       assert(status != FlovaLinkOpenStatus::Failed);
       return status == FlovaLinkOpenStatus::Connected;
     });
     assert(resolvedHost == "new.invalid");
-    assert(platform.startLink("missing.invalid", 8883));
+    assert(platform.startLink("missing.invalid", 9444));
     waitUntil([&]() {
       return platform.pollLink() == FlovaLinkOpenStatus::Failed;
     });
     assert(!platform.connected());
     connectPlatform(platform); // A failed lookup also releases the worker slot.
   }
-  if (argc == 1 || !strcmp(argv[1], "resolver")) {
+  {
     blockResolver();
     LinuxPlatform* platform = new LinuxPlatform;
-    assert(platform->startLink("destroyed.invalid", 8883));
+    assert(platform->startLink("destroyed.invalid", 9444));
     waitForResolver(resolverEntered);
     delete platform; // Worker must own its data after transport destruction.
     releaseResolver();

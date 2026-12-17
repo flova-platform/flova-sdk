@@ -1,9 +1,9 @@
 {
   "$schema": "https://raw.githubusercontent.com/platformio/platformio-core/develop/platformio/package/schema/library.json",
   "name": "Flova Arduino",
-  "version": "0.8.0",
+  "version": "1.0.0",
   "description": "Flova Arduino services and bounded Device Link transport",
-  "keywords": ["flova", "iot", "device-link", "websocket"],
+  "keywords": ["flova", "iot", "device-link", "tls"],
   "homepage": "https://github.com/flova-platform/flova-sdk",
   "repository": {
     "type": "git",
@@ -29,10 +29,9 @@
   ],
   "headers": ["FlovaArduino.h"],
   "dependencies": {
-    "Flova Embedded SDK": "^0.8.0",
+    "Flova Embedded SDK": "^1.0.0",
     "flova-link": "^1.0.0",
-    "ArduinoJson": "^6.21.5",
-    "flova-coremqtt": "5.0.2"
+    "ArduinoJson": "^6.21.5"
   },
   "build": {
     "includeDir": "include"
