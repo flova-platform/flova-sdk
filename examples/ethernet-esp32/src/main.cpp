@@ -1,10 +1,8 @@
 #include <Arduino.h>
 
-// Supply the factory provisioning token for this device. Keep the activation QR code separate.
+// Set your deployment's API hostname (no scheme or path) and template UUID.
 #define FLOVA_DEVICE_TEMPLATE_ID "template-id"
-#define FLOVA_DEVICE_NAME "Ethernet relay"
-#define FLOVA_DEVICE_PROVISION_TOKEN "factory-token"
-#define FLOVA_DEVICE_LINK_URL "tls://device.example:9444"
+#define FLOVA_CLOUD_HOST "api.flova-cloud.xyz"
 
 #include <FlovaEsp32Ethernet.h>
 
@@ -22,6 +20,7 @@ void setup() {
   pinMode(2, OUTPUT);
   FLOVA_ON_WRITE(enabled, setEnabled);
   if (!client.begin()) Serial.println("Ethernet startup failed");
+  else Serial.printf("Enrollment fingerprint: %s\n", client.enrollmentFingerprint());
 }
 
 void loop() {

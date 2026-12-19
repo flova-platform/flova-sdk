@@ -1,6 +1,8 @@
 #pragma once
 
 #include <ETH.h>
+#include <HTTPClient.h>
+#include <bootloader_random.h>
 
 #include <FlovaEsp32.h>
 
@@ -26,9 +28,19 @@ class FlovaEsp32Ethernet final {
                 clock_, logger_, entropy_, hardware_) {}
 
   bool begin() {
-    if (!FLOVA_DEVICE_TEMPLATE_ID[0] || !FLOVA_DEVICE_PROVISION_TOKEN[0] ||
-        strncmp(FLOVA_DEVICE_LINK_URL, "tls://", 6) != 0 ||
-        !ETH.begin(phyAddress_, power_, mdc_, mdio_, ETH_PHY_LAN8720,
+    if (!FLOVA_DEVICE_TEMPLATE_ID[0]) return false;
+    if (FLOVA_DEVICE_PROVISION_TOKEN[0]) {
+      if (strncmp(FLOVA_DEVICE_LINK_URL, "tls://", 6) != 0) return false;
+    } else {
+#ifdef FLOVA_CLOUD_HOST
+      const char* host = FLOVA_CLOUD_HOST;
+      if (!host[0] || host[strspn(host, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")] ||
+          !loadIdentity()) return false;
+#else
+      return false;
+#endif
+    }
+    if (!ETH.begin(phyAddress_, power_, mdc_, mdio_, ETH_PHY_LAN8720,
                    clockMode_))
       return false;
     return client_.begin(false);
@@ -37,15 +49,26 @@ class FlovaEsp32Ethernet final {
   void run() {
     client_.run();
     const uint32_t now = millis();
-    if (network_.connected() &&
+    if (network_.connected() && tlsClock_.ready() &&
         client_.lifecycle() == FlovaLifecycle::AwaitingProvisioning &&
         (!attempted_ || now - lastAttempt_ >= 30000UL)) {
       attempted_ = true;
       lastAttempt_ = now;
-      client_.provision(flova::ProvisioningHandoff(
-          FLOVA_DEVICE_LINK_URL, FLOVA_DEVICE_PROVISION_TOKEN));
+      if (FLOVA_DEVICE_PROVISION_TOKEN[0]) {
+        client_.provision(flova::ProvisioningHandoff(
+            FLOVA_DEVICE_LINK_URL, FLOVA_DEVICE_PROVISION_TOKEN));
+      }
+#ifdef FLOVA_CLOUD_HOST
+      else {
+        String url = discover();
+        if (url.startsWith("tls://") && url.length() < flova::kLinkUrlBytes)
+          client_.provision(flova::ProvisioningHandoff(url.c_str(), token_));
+      }
+#endif
     }
   }
+
+  const char* enrollmentFingerprint() const { return fingerprint_; }
 
   bool logEvent(const char* code, const char* message = "") {
     return client_.logEvent(code, message);
@@ -76,6 +99,56 @@ class FlovaEsp32Ethernet final {
   }
 
  private:
+  char fingerprint_[65] = {};
+#ifdef FLOVA_CLOUD_HOST
+  char token_[65] = {};
+
+  static bool digestHex(const void* data, size_t size, char (&out)[65]) {
+    uint8_t digest[32];
+    if (mbedtls_sha256_ret(static_cast<const uint8_t*>(data), size, digest, 0)) return false;
+    const char* hex = "0123456789abcdef";
+    for (size_t i = 0; i < sizeof(digest); ++i) {
+      out[2*i] = hex[digest[i] >> 4];
+      out[2*i+1] = hex[digest[i] & 15];
+    }
+    out[64] = 0;
+    return true;
+  }
+
+  bool loadIdentity() {
+    // Keep the board seed separate from resettable runtime credentials.
+    Preferences nvs;
+    if (!nvs.begin("flova-eth", false)) return false;
+    uint8_t seed[32];
+    if (nvs.isKey("seed")) {
+      if (nvs.getBytes("seed", seed, sizeof(seed)) != sizeof(seed)) return false;
+    } else {
+      // Wired boards have no active Wi-Fi/BLE radio supplying entropy.
+      bootloader_random_enable();
+      esp_fill_random(seed, sizeof(seed));
+      bootloader_random_disable();
+      if (nvs.putBytes("seed", seed, sizeof(seed)) != sizeof(seed)) return false;
+    }
+    const char scope[] = FLOVA_CLOUD_HOST "/" FLOVA_DEVICE_TEMPLATE_ID;
+    uint8_t input[sizeof(seed) + sizeof(scope)];
+    memcpy(input, seed, sizeof(seed));
+    memcpy(input + sizeof(seed), scope, sizeof(scope));
+    return digestHex(input, sizeof(input), token_) && digestHex(token_, 64, fingerprint_);
+  }
+
+  String discover() {
+    WiFiClientSecure tls;
+    tls.setCACert(FLOVA_TLS_ROOT_CERTS);
+    HTTPClient http;
+    if (!http.begin(tls, "https://" FLOVA_CLOUD_HOST "/api/device-link/ethernet")) return {};
+    http.addHeader("Content-Type", "application/x-www-form-urlencoded");
+    const int status = http.POST(String("template_id=") + FLOVA_DEVICE_TEMPLATE_ID +
+                                 "&fingerprint=" + fingerprint_);
+    if (status != 200 || http.getSize() <= 6 || http.getSize() >= flova::kLinkUrlBytes) return {};
+    String url = http.getString();
+    return url.length() == http.getSize() ? url : String();
+  }
+#endif
   uint8_t phyAddress_;
   int power_;
   int mdc_;
