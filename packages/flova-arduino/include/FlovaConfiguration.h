@@ -111,10 +111,13 @@ inline ProvisioningBootMode provisioningBootMode(bool hasCredentials,
 // Only the known hosted broker has an unambiguous successor. Never send
 // another deployment's credentials to the hosted service.
 inline const char* nativeLinkUrl(const char* url) {
-  if (!strncmp(url, "mqtts://mqtt.flova.ir:8883", kLinkUrlBytes) ||
-      !strncmp(url, "mqtts://mqtt.flova.ir", kLinkUrlBytes))
-    return "tls://device.flova.ir:9444";
-  if (!strncmp(url, "mqtts://mqtt.flova-cloud.xyz:8883", kLinkUrlBytes) ||
+  if (!strncmp(url, "tls://device.flova.ir:9444", kLinkUrlBytes) ||
+      !strncmp(url, "tls://device.flova.ir:9444/", kLinkUrlBytes) ||
+      !strncmp(url, "tls://device.flova.ir", kLinkUrlBytes) ||
+      !strncmp(url, "tls://device.flova.ir/", kLinkUrlBytes) ||
+      !strncmp(url, "mqtts://mqtt.flova.ir:8883", kLinkUrlBytes) ||
+      !strncmp(url, "mqtts://mqtt.flova.ir", kLinkUrlBytes) ||
+      !strncmp(url, "mqtts://mqtt.flova-cloud.xyz:8883", kLinkUrlBytes) ||
       !strncmp(url, "mqtts://mqtt.flova-cloud.xyz", kLinkUrlBytes))
     return "tls://device.flova-cloud.xyz:9444";
   return url;

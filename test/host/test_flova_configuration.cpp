@@ -30,7 +30,9 @@ int main() {
   strcpy(stored.configuration.linkUrl, "mqtts://mqtt.flova.ir:8883");
   stored.checksum = flova::configurationChecksum(stored.configuration);
   assert(flova::verifyConfigurationImage(stored));
-  assert(!strcmp(flova::nativeLinkUrl(stored.configuration.linkUrl), "tls://device.flova.ir:9444"));
+  assert(!strcmp(flova::nativeLinkUrl(stored.configuration.linkUrl), "tls://device.flova-cloud.xyz:9444"));
+  assert(!strcmp(flova::nativeLinkUrl("tls://device.flova.ir:9444"), "tls://device.flova-cloud.xyz:9444"));
+  assert(!strcmp(flova::nativeLinkUrl("tls://device.flova.ir.example:9444"), "tls://device.flova.ir.example:9444"));
   assert(!strcmp(flova::nativeLinkUrl("mqtts://mqtt.flova-cloud.xyz:8883"),
                  "tls://device.flova-cloud.xyz:9444"));
   stored.configuration.generation++;
