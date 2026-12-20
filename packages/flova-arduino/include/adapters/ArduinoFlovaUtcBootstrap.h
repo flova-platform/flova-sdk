@@ -20,6 +20,7 @@ class ArduinoFlovaUtcBootstrap final : public FlovaTlsClockBootstrap {
     }
     if (!networkConnected) {
       stop();
+      requested_ = false;
       lastRequestAt_ = 0;
       return;
     }
@@ -28,8 +29,13 @@ class ArduinoFlovaUtcBootstrap final : public FlovaTlsClockBootstrap {
 
     const int packetSize = udp_.parsePacket();
     if (packetSize >= static_cast<int>(sizeof(packet_))) {
+      const uint16_t sourcePort = udp_.remotePort();
       const int count = udp_.read(packet_, sizeof(packet_));
-      if (count == static_cast<int>(sizeof(packet_))) applyResponse();
+      if (packetSize > static_cast<int>(sizeof(packet_))) {
+        while (udp_.available()) udp_.read();
+      }
+      if (count == static_cast<int>(sizeof(packet_)) && sourcePort == 123)
+        applyResponse();
     } else if (packetSize > 0) {
       while (udp_.available()) udp_.read();
     }
@@ -39,14 +45,26 @@ class ArduinoFlovaUtcBootstrap final : public FlovaTlsClockBootstrap {
     }
 
     const uint32_t now = millis();
-    if (lastRequestAt_ && now - lastRequestAt_ < 5000UL) return;
+    if (requested_ && static_cast<uint32_t>(now - lastRequestAt_) < 5000UL) return;
     memset(packet_, 0, sizeof(packet_));
     packet_[0] = 0x1b;
+    const uint32_t mix = micros() ^ (now * 2654435761UL) ^ (++requestSequence_);
+    const uint32_t mix2 = (now ^ (requestSequence_ * 16777619UL));
+    nonce_[0] = static_cast<uint8_t>(mix >> 24);
+    nonce_[1] = static_cast<uint8_t>(mix >> 16);
+    nonce_[2] = static_cast<uint8_t>(mix >> 8);
+    nonce_[3] = static_cast<uint8_t>(mix);
+    nonce_[4] = static_cast<uint8_t>(mix2 >> 24);
+    nonce_[5] = static_cast<uint8_t>(mix2 >> 16);
+    nonce_[6] = static_cast<uint8_t>(mix2 >> 8);
+    nonce_[7] = static_cast<uint8_t>(mix2);
+    memcpy(packet_ + 40, nonce_, sizeof(nonce_));
     if (udp_.beginPacket("pool.ntp.org", 123) == 1) {
       udp_.write(packet_, sizeof(packet_));
       udp_.endPacket();
     }
-    lastRequestAt_ = now ? now : 1;
+    requested_ = true;
+    lastRequestAt_ = now;
   }
 
   bool ready() const override { return time(nullptr) >= 1700000000; }
@@ -54,6 +72,7 @@ class ArduinoFlovaUtcBootstrap final : public FlovaTlsClockBootstrap {
  private:
   void applyResponse() {
     static const uint32_t kNtpEpochOffset = 2208988800UL;
+    if (!requested_ || memcmp(packet_ + 24, nonce_, sizeof(nonce_)) != 0) return;
     const uint8_t leapIndicator = packet_[0] >> 6;
     const uint8_t mode = packet_[0] & 0x07;
     const uint8_t stratum = packet_[1];
@@ -77,6 +96,9 @@ class ArduinoFlovaUtcBootstrap final : public FlovaTlsClockBootstrap {
 
   Udp udp_;
   uint8_t packet_[48] = {};
+  uint8_t nonce_[8] = {};
+  uint32_t requestSequence_ = 0;
   uint32_t lastRequestAt_ = 0;
+  bool requested_ = false;
   bool started_ = false;
 };

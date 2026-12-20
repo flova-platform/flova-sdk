@@ -19,7 +19,7 @@ class FlovaEsp32ProvisioningBase : public FlovaProvisioningAdapter {
                                   const char* setupPassword = FLOVA_SETUP_PASSWORD)
       : storage_(storage), setupPassword_(setupPassword) {}
 
-  ~FlovaEsp32ProvisioningBase() override { delete setup_; }
+  ~FlovaEsp32ProvisioningBase() override { stopProvisioning(); }
   FlovaEsp32ProvisioningBase(const FlovaEsp32ProvisioningBase&) = delete;
   FlovaEsp32ProvisioningBase& operator=(const FlovaEsp32ProvisioningBase&) = delete;
 
@@ -46,13 +46,21 @@ class FlovaEsp32ProvisioningBase : public FlovaProvisioningAdapter {
     FlovaWifiRecovery* recovery = recovery_;
     if (!stopProvisioning()) return false;
     recovery_ = recovery;
-    if (!recovery_ && (!storage_.remove("wifi") || !storage_.remove("wifi_trial"))) return false;
+    if (!recovery_) {
+      const bool removedWifi = storage_.remove("wifi");
+      const bool removedTrial = storage_.remove("wifi_trial");
+      if (!removedWifi || !removedTrial) return false;
+    }
     setup_ = new (std::nothrow) Setup;
     if (!setup_) return false;
     setup_->server.on("/setup", HTTP_GET, [this]() { handleSetup(); });
     setup_->server.on("/", HTTP_GET, [this]() { handleSetup(); });
     if (WifiRecoveryEnabled) {
       setup_->server.on("/wifi", HTTP_POST, [this]() {
+        if (!allowedClient()) {
+          setup_->server.send(403);
+          return;
+        }
         const String& body = setup_->server.arg("plain");
         if (!recovery_ || !recovery_->canSubmit() || body.length() >= 256 ||
             !flova::parseWifiProvisioningHandoff(body.c_str(), body.length(),
@@ -64,6 +72,10 @@ class FlovaEsp32ProvisioningBase : public FlovaProvisioningAdapter {
         setup_->server.send(202, "application/json", "{\"status\":\"testing\"}");
       });
       setup_->server.on("/wifi/cancel", HTTP_POST, [this]() {
+        if (!allowedClient()) {
+          setup_->server.send(403);
+          return;
+        }
         if (recovery_) recovery_->cancel();
         setup_->server.send(202, "application/json", "{}");
       });
@@ -97,45 +109,61 @@ class FlovaEsp32ProvisioningBase : public FlovaProvisioningAdapter {
     provisioning_ = false;
     recovery_ = nullptr;
     if (setup_) { setup_->server.stop(); delete setup_; setup_ = nullptr; }
-    WiFi.softAPdisconnect(true);
+    if (WiFi.getMode() & WIFI_MODE_AP) WiFi.softAPdisconnect(true);
     return true;
   }
 
   bool stopAfterNetworkConnected() const override { return true; }
 
  private:
+  bool allowedClient() const {
+    return setup_->server.client().localIP() == WiFi.softAPIP();
+  }
+
   void handleSetup() {
+    if (!allowedClient()) {
+      setup_->server.send(403);
+      return;
+    }
     setup_->server.sendHeader("Cache-Control", "no-store");
     setup_->server.sendHeader("X-Frame-Options", "DENY");
     setup_->server.send_P(200, "text/html; charset=utf-8", WifiRecoveryEnabled && recovery_ ? flova::kWifiRecoveryPage : flova::kSoftApSetupPage);
   }
 
   void handleStatus() {
+    if (!allowedClient()) {
+      setup_->server.send(403);
+      return;
+    }
+    setup_->server.sendHeader("Cache-Control", "no-store");
     if (WifiRecoveryEnabled && recovery_) {
       char response[160] = {};
       snprintf(response, sizeof(response), "{\"status\":\"wifi_setup\",\"testing\":%s,\"error\":\"%s\"}",
           recovery_->state() == FlovaWifiRecovery::State::Associating ||
           recovery_->state() == FlovaWifiRecovery::State::Queued ? "true" : "false",
           recovery_->error());
-      setup_->server.sendHeader("Cache-Control", "no-store");
       setup_->server.send(200, "application/json", response);
       return;
     }
     char error[flova::kProvisioningErrorBytes] = {};
-    char* body = reinterpret_cast<char*>(&setup_->input);
-    const size_t bodyCapacity = sizeof(setup_->input);
     const bool hasError =
         storage_.read("prov_error", error, sizeof(error)) && error[0];
-    snprintf(body, bodyCapacity,
-             hasError
-                 ? "{\"status\":\"setup_mode\",\"protocol\":\"flova-link-v1\",\"browser_handoff\":\"fragment-v1\",\"can_retry\":true,\"last_error_code\":\"%s\"}"
-                 : "{\"status\":\"setup_mode\",\"protocol\":\"flova-link-v1\",\"browser_handoff\":\"fragment-v1\",\"can_retry\":true}",
-             error);
-    setup_->server.send(200, "application/json", body);
+    error[sizeof(error) - 1] = 0;
+    if (hasError) {
+      char* body = reinterpret_cast<char*>(&setup_->input);
+      const size_t bodyCapacity = sizeof(setup_->input);
+      snprintf(body, bodyCapacity,
+               "{\"status\":\"setup_mode\",\"protocol\":\"flova-link-v1\",\"browser_handoff\":\"fragment-v1\",\"can_retry\":true,\"last_error_code\":\"%s\"}",
+               error);
+      setup_->server.send(200, "application/json", body);
+    } else {
+      setup_->server.send(200, "application/json",
+                          "{\"status\":\"setup_mode\",\"protocol\":\"flova-link-v1\",\"browser_handoff\":\"fragment-v1\",\"can_retry\":true}");
+    }
   }
 
   void handleProvision() {
-    if (SharedStation && setup_->server.client().localIP() != WiFi.softAPIP()) {
+    if (!allowedClient()) {
       setup_->server.send(403);
       return;
     }

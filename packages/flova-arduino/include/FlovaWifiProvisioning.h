@@ -1,7 +1,6 @@
 #pragma once
 
 #include <stddef.h>
-#include <stdio.h>
 #include <string.h>
 
 #include <FlovaConfiguration.h>
@@ -30,10 +29,7 @@ inline bool readJsonString(const char*& cursor, const char* end, char* output,
     if (value == '\\') {
       if (cursor == end) return false;
       value = *cursor++;
-      if (value == 'n') value = '\n';
-      else if (value == 'r') value = '\r';
-      else if (value == 't') value = '\t';
-      else if (value != '"' && value != '\\' && value != '/') return false;
+      if (value != '"' && value != '\\' && value != '/') return false;
     }
     if (static_cast<unsigned char>(value) < 0x20 || length + 1 >= capacity)
       return false;
@@ -118,7 +114,9 @@ inline bool parseWifiProvisioningHandoff(const char* json, size_t length,
     if (cursor == last - 1) return false;
   }
   const uint8_t required = credentialsOnly ? 1 : (wifiOutput ? 13 : 12);
-  if ((seen & required) != required || (!credentialsOnly && (!output.linkUrl[0] || !output.token[0])) || (wifiOutput && !wifi.ssid[0])) return false;
+  if ((seen & required) != required ||
+      (!credentialsOnly && (!output.linkUrl[0] || !output.token[0])) ||
+      ((credentialsOnly || wifiOutput) && !wifi.ssid[0])) return false;
   if (!credentialsOnly && strncmp(output.linkUrl, "tls://", 6) != 0) return false;
   if (wifiOutput) *wifiOutput = wifi;
   return true;

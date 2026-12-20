@@ -33,12 +33,18 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
   FlovaEsp32BleProvisioning() : proofValid_(false) {
     flova::esp32::detail::ensureBleArduinoSupport();
   }
+  ~FlovaEsp32BleProvisioning() override { stopProvisioning(); }
+  FlovaEsp32BleProvisioning(const FlovaEsp32BleProvisioning&) = delete;
+  FlovaEsp32BleProvisioning& operator=(const FlovaEsp32BleProvisioning&) = delete;
 
   void configure(FlovaEsp32BleIdentity& identity) {
     identity_ = &identity;
     const auto& proof = identity.setup;
     const auto& tag = identity.tag;
-    proofValid_ = (identity.pairing() || strlen(proof) == 32) && strlen(tag) == 12;
+    const bool validProof = identity.pairing()
+                                ? (proof[0] == 0)
+                                : (flova::validSetupProofOfPossession(proof) && strlen(proof) == 32);
+    proofValid_ = validProof && strlen(tag) == 12;
     memcpy(pop_, proof, sizeof(proof));
     memcpy(tag_, tag, sizeof(tag));
   }
@@ -59,45 +65,61 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
   void clearHandler() override { handler_ = nullptr; context_ = nullptr; }
 
   void loop() override {
-    if (managerStarted_ && credentialFailurePending_) {
+    if (!managerStarted_) return;
+    portENTER_CRITICAL(&lock_);
+    const bool failPending = credentialFailurePending_;
+    if (failPending) credentialFailurePending_ = false;
+    portEXIT_CRITICAL(&lock_);
+    if (failPending) {
       // WiFiGeneric may have started a reconnect from its STA_DISCONNECTED
       // callback. Cancel that attempt from the cooperative loop before
       // resetting the provisioning manager, rather than changing Wi-Fi state
       // re-entrantly from the provisioning callback.
-      credentialFailurePending_ = false;
       WiFi.setAutoReconnect(false);
       WiFi.disconnect(false, false);
       if (wifi_prov_mgr_reset_sm_state_on_failure() != ESP_OK)
         copyError("wifi_reset_failed");
     }
 
-    if (!managerStarted_ || !handoffReady_ || !credentialsReady_ || attempted_)
-      return;
+    if (!handler_) return;
+    flova::ProvisioningHandoff handoff;
+    bool readyToSubmit = false;
+    portENTER_CRITICAL(&lock_);
+    if (handoffReady_ && credentialsReady_ && !attempted_) {
+      if (credentialSuccessPending_ &&
+          static_cast<uint32_t>(millis() - credentialSuccessAtMs_) < kCredentialSuccessGraceMs) {
+        portEXIT_CRITICAL(&lock_);
+        return;
+      }
+      credentialSuccessPending_ = false;
+      attempted_ = true;
+      handoff = handoff_;
+      readyToSubmit = true;
+    }
+    portEXIT_CRITICAL(&lock_);
+    if (!readyToSubmit) return;
 
-    // Give the phone's provisioning library time to receive the successful
-    // Wi-Fi response before tearing down its BLE transport.
-    if (credentialSuccessPending_ &&
-        millis() - credentialSuccessAtMs_ < kCredentialSuccessGraceMs)
-      return;
-    credentialSuccessPending_ = false;
-
-    attempted_ = true;
-    const FlovaProvisioningResponse result = handler_(context_, handoff_);
+    const FlovaProvisioningResponse result = handler_(context_, handoff);
+    portENTER_CRITICAL(&lock_);
     if (result == FlovaProvisioningResponse::Accepted) {
       accepted_ = true;
       lastError_[0] = 0;
     } else if (result == FlovaProvisioningResponse::StorageFailed) {
       accepted_ = false;
-      copyError("storage_failed");
+      handoffReady_ = false;
+      copyErrorLocked("storage_failed");
     } else {
       accepted_ = false;
-      copyError("invalid_handoff");
+      handoffReady_ = false;
+      copyErrorLocked("invalid_handoff");
     }
+    portEXIT_CRITICAL(&lock_);
   }
 
   bool startProvisioning() override {
     if (managerStarted_) return true;
-    if (!proofValid_) {
+    if (identity_) configure(*identity_);
+    if (!proofValid_ || (identity_ && !identity_->pairing() && !pop_[0])) {
       copyError("proof_of_possession_required");
       return false;
     }
@@ -111,6 +133,7 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
     WiFi.setAutoReconnect(false);
     WiFi.disconnect(true, true);
     WiFi.mode(WIFI_STA);
+    portENTER_CRITICAL(&lock_);
     handoffReady_ = false;
     credentialsReady_ = false;
     credentialFailurePending_ = false;
@@ -118,10 +141,15 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
     attempted_ = false;
     accepted_ = false;
     lastError_[0] = 0;
+    portEXIT_CRITICAL(&lock_);
 
     wifi_prov_mgr_config_t config = {};
     config.scheme = wifi_prov_scheme_ble;
+#if FLOVA_ENABLE_BLE_CONTROL
+    config.scheme_event_handler = WIFI_PROV_SCHEME_BLE_EVENT_HANDLER_FREE_BT;
+#else
     config.scheme_event_handler = WIFI_PROV_SCHEME_BLE_EVENT_HANDLER_FREE_BTDM;
+#endif
     config.app_event_handler.event_cb = provisioningEvent;
     config.app_event_handler.user_data = this;
     if (wifi_prov_mgr_init(config) != ESP_OK) {
@@ -134,8 +162,7 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
     if (wifi_prov_mgr_endpoint_create(kHandoffEndpoint) != ESP_OK ||
         wifi_prov_mgr_endpoint_create(kStatusEndpoint) != ESP_OK ||
         wifi_prov_mgr_disable_auto_stop(1000) != ESP_OK) {
-      wifi_prov_mgr_deinit();
-      managerInitialized_ = false;
+      deinitManager();
       restoreAutoReconnect();
       copyError("ble_endpoint_init_failed");
       return false;
@@ -166,8 +193,7 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
     if (wifi_prov_mgr_start_provisioning(
             WIFI_PROV_SECURITY_1, pop_[0] ? pop_ : nullptr, serviceName,
             nullptr) != ESP_OK) {
-      wifi_prov_mgr_deinit();
-      managerInitialized_ = false;
+      deinitManager();
       restoreAutoReconnect();
       copyError("ble_start_failed");
       return false;
@@ -177,9 +203,7 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
                                         this) != ESP_OK ||
         wifi_prov_mgr_endpoint_register(kStatusEndpoint, handleStatus,
                                         this) != ESP_OK) {
-      wifi_prov_mgr_deinit();
-      managerInitialized_ = false;
-      restoreAutoReconnect();
+      stopProvisioning();
       copyError("ble_endpoint_register_failed");
       return false;
     }
@@ -192,13 +216,12 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
     if (managerInitialized_) {
       wifi_prov_mgr_stop_provisioning();
       wifi_prov_mgr_wait();
-      wifi_prov_mgr_deinit();
-      bleMemoryReleased_ = true;
-      managerInitialized_ = false;
-      managerStarted_ = false;
+      deinitManager();
     }
+    portENTER_CRITICAL(&lock_);
     credentialFailurePending_ = false;
     credentialSuccessPending_ = false;
+    portEXIT_CRITICAL(&lock_);
     restoreAutoReconnect();
     return true;
   }
@@ -220,22 +243,26 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
     if (!self) return;
 
     if (event == WIFI_PROV_CRED_RECV) {
-      self->identity_->wifiAttempt(false);
+      if (self->identity_) self->identity_->wifiAttempt(false);
       // A new credential submission supersedes the previous retryable error.
       // The manager owns the actual station attempt and reports its result
       // through the following CRED_SUCCESS/CRED_FAIL event.
+      portENTER_CRITICAL(&self->lock_);
       self->credentialsReady_ = false;
       self->credentialFailurePending_ = false;
       self->credentialSuccessPending_ = false;
       self->lastError_[0] = 0;
+      portEXIT_CRITICAL(&self->lock_);
     } else if (event == WIFI_PROV_CRED_SUCCESS) {
+      const uint32_t now = millis();
+      portENTER_CRITICAL(&self->lock_);
       self->credentialsReady_ = true;
       self->credentialFailurePending_ = false;
-      self->credentialSuccessAtMs_ = millis();
+      self->credentialSuccessAtMs_ = now;
       self->credentialSuccessPending_ = true;
+      portEXIT_CRITICAL(&self->lock_);
     } else if (event == WIFI_PROV_CRED_FAIL) {
-      self->credentialsReady_ = false;
-      self->identity_->wifiAttempt(true);
+      if (self->identity_) self->identity_->wifiAttempt(true);
       const char* error = "wifi_failed";
       if (eventData) {
         const wifi_prov_sta_fail_reason_t reason =
@@ -246,13 +273,16 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
           error = "wifi_auth_failed";
         }
       }
-      self->copyError(error);
+      portENTER_CRITICAL(&self->lock_);
+      self->credentialsReady_ = false;
+      self->copyErrorLocked(error);
       self->credentialSuccessPending_ = false;
       // Defer the reset until loop() so the manager and Arduino Wi-Fi event
       // callbacks cannot mutate the STA state re-entrantly. The reset clears
       // the failed credentials while retaining the BLE provisioning session.
       self->credentialFailurePending_ = true;
       self->handoffReady_ = false;
+      portEXIT_CRITICAL(&self->lock_);
     }
   }
 
@@ -262,21 +292,22 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
     FlovaEsp32BleProvisioning* self =
         static_cast<FlovaEsp32BleProvisioning*>(context);
     if (!self || !input || length <= 0 ||
-        static_cast<size_t>(length) >= sizeof(self->input_))
+        static_cast<size_t>(length) >= kMaxHandoffBytes)
       return ESP_ERR_INVALID_ARG;
 
     if (length == 110 && input[0] == 'E' && input[1] == '2') {
       char response[300];
-      if (!self->identity_ || self->handoffReady_ ||
+      portENTER_CRITICAL(&self->lock_);
+      const bool ready = self->handoffReady_;
+      portEXIT_CRITICAL(&self->lock_);
+      if (!self->identity_ || ready ||
           !self->identity_->enroll(session, input, length, response, sizeof(response)))
         return ESP_ERR_INVALID_ARG;
       return makeResponse(response, output, outputLength);
     }
-    memcpy(self->input_, input, static_cast<size_t>(length));
-    self->input_[length] = 0;
     flova::ProvisioningHandoff handoff;
     if (!flova::parseWifiProvisioningHandoff(
-            self->input_, static_cast<size_t>(length), handoff)) {
+            reinterpret_cast<const char*>(input), static_cast<size_t>(length), handoff)) {
       self->copyError("invalid_handoff");
       return makeResponse("{\"ok\":false,\"error\":\"invalid_handoff\"}",
                           output, outputLength);
@@ -284,11 +315,13 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
 
     if (!self->identity_ || !self->identity_->acceptsHandoff(session, handoff.token))
       return ESP_ERR_INVALID_ARG;
+    portENTER_CRITICAL(&self->lock_);
     self->handoff_ = handoff;
     self->handoffReady_ = true;
     self->attempted_ = false;
     self->accepted_ = false;
     self->lastError_[0] = 0;
+    portEXIT_CRITICAL(&self->lock_);
     return makeResponse("{\"ok\":true,\"status\":\"received\"}", output,
                         outputLength);
   }
@@ -298,13 +331,19 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
     FlovaEsp32BleProvisioning* self =
         static_cast<FlovaEsp32BleProvisioning*>(context);
     if (!self) return ESP_ERR_INVALID_ARG;
+    char error[sizeof(self->lastError_)] = {};
+    portENTER_CRITICAL(&self->lock_);
+    const bool accepted = self->accepted_;
+    memcpy(error, self->lastError_, sizeof(error));
+    portEXIT_CRITICAL(&self->lock_);
+    error[sizeof(error) - 1] = 0;
     char response[160] = {};
-    if (self->accepted_) {
+    if (accepted) {
       strcpy(response, "{\"status\":\"accepted\"}");
-    } else if (self->lastError_[0]) {
+    } else if (error[0]) {
       snprintf(response, sizeof(response),
                "{\"status\":\"setup_mode\",\"protocol\":\"flova-link-v1\",\"can_retry\":true,\"last_error_code\":\"%s\"}",
-               self->lastError_);
+               error);
     } else {
       strcpy(response,
              "{\"status\":\"setup_mode\",\"protocol\":\"flova-link-v1\",\"can_retry\":true}");
@@ -326,10 +365,25 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
     return ESP_OK;
   }
 
-  void copyError(const char* value) {
+  void deinitManager() {
+    wifi_prov_mgr_deinit();
+#if !FLOVA_ENABLE_BLE_CONTROL
+    bleMemoryReleased_ = true;
+#endif
+    managerInitialized_ = false;
+    managerStarted_ = false;
+  }
+
+  void copyErrorLocked(const char* value) {
     if (!value) return;
     strncpy(lastError_, value, sizeof(lastError_) - 1);
     lastError_[sizeof(lastError_) - 1] = 0;
+  }
+
+  void copyError(const char* value) {
+    portENTER_CRITICAL(&lock_);
+    copyErrorLocked(value);
+    portEXIT_CRITICAL(&lock_);
   }
 
   void restoreAutoReconnect() {
@@ -338,12 +392,13 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
     autoReconnectSaved_ = false;
   }
 
+  static const size_t kMaxHandoffBytes = 768;
+  portMUX_TYPE lock_ = portMUX_INITIALIZER_UNLOCKED;
   FlovaProvisioningHandler handler_ = nullptr;
   void* context_ = nullptr;
-  char pop_[65] = {};
+  char pop_[34] = {};
   char tag_[13] = {};
   bool proofValid_;
-  char input_[768] = {};
   char lastError_[40] = {};
   flova::ProvisioningHandoff handoff_;
   bool managerInitialized_ = false;

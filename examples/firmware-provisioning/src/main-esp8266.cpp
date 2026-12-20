@@ -48,7 +48,11 @@ void setup() {
   // The bounded request workspace lives for the application's lifetime.
   server.on("/status", HTTP_GET, []() {
     server.send(200, "application/json",
-                "{\"status\":\"setup_mode\",\"protocol\":\"flova-link-v1\",\"can_retry\":true}");
+                client.provisioning()
+                    ? "{\"status\":\"setup_mode\",\"protocol\":\"flova-link-v1\",\"can_retry\":true}"
+                    : client.runtimeReady()
+                          ? "{\"status\":\"runtime\",\"protocol\":\"flova-link-v1\"}"
+                          : "{\"status\":\"starting\",\"protocol\":\"flova-link-v1\"}");
   });
   server.on("/provision", HTTP_POST, []() {
     static flova::ProvisioningHandoff input;

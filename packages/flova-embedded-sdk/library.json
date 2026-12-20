@@ -19,7 +19,6 @@
   "license": "MIT",
   "frameworks": "*",
   "platforms": "*",
-  "headers": ["FlovaDevice.h", "FlovaProvisioning.h", "FlovaDatastreamHelpers.h", "FlovaTimer.h"],
-  "build": { "includeDir": "include" },
-  "dependencies": { "flova-link": "^1.0.0" }
+  "headers": ["FlovaDevice.h", "FlovaDatastreamHelpers.h", "FlovaTimer.h"],
+  "build": { "includeDir": "include" }
 }

@@ -37,16 +37,11 @@ struct FlovaLinkLogEvent {
 };
 
 enum class FlovaLinkMessageType : uint8_t {
-  State,
   Command,
-  CommandResult,
   Acknowledgement,
   Rejection,
-  Heartbeat,
   BootstrapCommitted,
   OtaOffer,
-  OtaReport,
-  TimeRequest,
   TimeResponse,
   FlowControl
 };
@@ -92,7 +87,6 @@ struct FlovaLinkCommand {
   FlovaLinkId correlationId;
   uint32_t desiredVersion;
   DatastreamId datastreamId;
-  bool isUserCommand;
   // Zero means no expiry protection. A non-zero deadline requires a valid UTC
   // clock and is rejected before the application write handler is called.
   uint64_t expiresAtUtcMs;
@@ -130,7 +124,6 @@ struct FlovaLinkBootstrapCommitted {
 };
 
 struct FlovaLinkOtaOffer {
-  uint64_t messageId;
   FlovaLinkId installId;
   FlovaLinkId releaseId;
   char version[FLOVA_LINK_OTA_VERSION_BYTES];
@@ -158,9 +151,6 @@ struct FlovaLinkHeartbeat {
   uint64_t messageId;
   uint32_t configurationGeneration;
   uint32_t uptimeMs;
-  uint32_t capabilityMask;
-  uint16_t protocolVersion;
-  uint16_t datastreamSlots;
   bool otaCapable;
   char firmwareVersion[FLOVA_LINK_OTA_VERSION_BYTES];
   char firmwareTarget[FLOVA_LINK_OTA_TARGET_BYTES];

@@ -126,6 +126,7 @@ jobs:
           ctest --test-dir ./tmp/flova-core-build --parallel "$(nproc)" --output-on-failure
           sh scripts/check_flova_version.sh
           scripts/check_flova_link_contract.sh
+          scripts/check_flova_layers.sh
           scripts/check_flova_public_surface.sh
 
   validate:
@@ -181,10 +182,6 @@ jobs:
               source-url: ${{ matrix.url }}
           libraries: |
             - source-path: ${{ runner.temp }}/FlovaSDK
-            - name: ArduinoJson
-              version: 6.21.5
-            - name: PubSubClient
-              version: 2.8.0
           sketch-paths: |
             - ${{ matrix.sketch }}
 

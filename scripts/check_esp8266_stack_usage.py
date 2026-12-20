@@ -60,12 +60,20 @@ def main() -> int:
     failed = False
     for target in args.profiles:
         directory = root / ".pio" / "build" / target
+        if not directory.is_dir():
+            print(f"missing {target} build directory: {directory}")
+            failed = True
+            continue
         limits = PROFILES[target]
         usages = {name: -1 for name, _, _ in limits}
         for path in directory.rglob("*.su"):
             for line in path.read_text(errors="replace").splitlines():
                 parts = line.split("\t")
                 if len(parts) < 3 or not parts[1].isdigit():
+                    continue
+                if parts[2] != "static":
+                    print(f"{target} non-static stack usage ({parts[2]}): {parts[0]}")
+                    failed = True
                     continue
                 signature, size = parts[0], int(parts[1])
                 for name, pattern, _ in limits:

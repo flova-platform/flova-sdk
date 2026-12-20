@@ -15,12 +15,6 @@ auto touch = FLOVA_DATASTREAM(device, bool, "TOUCH_SENSOR");
 bool touchState = false;
 bool lastRawTouch = false;
 uint32_t rawTouchChangedAt = 0;
-uint32_t restartRequestedAt = 0;
-
-void scheduleRestart(void*, FlovaRestartReason) {
-  const uint32_t now = millis();
-  restartRequestedAt = now ? now : 1;
-}
 
 void writeLed(bool enabled) { digitalWrite(LED_PIN, enabled ? HIGH : LOW); }
 
@@ -50,17 +44,12 @@ void setup() {
   device.setFirmwareTarget("esp8266-touch-test-ota");
   device.enableOta(true);
   device.setOtaProfile(FlovaOtaStrategy::Ab, "esp8266-staged-copy", false);
-  device.setRestartHandler(scheduleRestart);
 
   if (!device.begin()) Serial.println("[flova] startup failed");
 }
 
 void loop() {
   device.run();
-  if (restartRequestedAt && millis() - restartRequestedAt >= 1000UL) {
-    restartRequestedAt = 0;
-    ESP.restart();
-  }
   pollTouch();
   yield();
 }

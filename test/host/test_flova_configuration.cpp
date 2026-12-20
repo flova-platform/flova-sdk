@@ -1,5 +1,6 @@
 #include "FlovaConfiguration.h"
 #include "FlovaEsp32StorageKey.h"
+#include "FlovaLinkParsing.h"
 
 #include <assert.h>
 #include <string.h>
@@ -71,35 +72,36 @@ int main() {
   assert(flova::provisioningFailureNeedsSetup("invalid_provision_token"));
 
   char storageKey[16] = {};
-  assert(flova::makeNvsStorageKey("settings", storageKey, sizeof(storageKey)));
-  assert(strcmp(storageKey, "st") == 0);
-  assert(flova::makeNvsStorageKey("recovery_lock", storageKey, sizeof(storageKey)));
-  assert(strcmp(storageKey, "rl") == 0);
-  assert(flova::makeNvsStorageKey("wifi_trial", storageKey,
-                                  sizeof(storageKey)));
-  assert(strcmp(storageKey, "wt") == 0);
-  assert(flova::makeNvsStorageKey("wifi", storageKey, sizeof(storageKey)));
-  assert(strcmp(storageKey, "wf") == 0);
-  assert(flova::makeNvsStorageKey("history.meta", storageKey,
-                                  sizeof(storageKey)));
-  assert(strcmp(storageKey, "hm") == 0);
-  assert(flova::makeNvsStorageKey("history:63", storageKey,
-                                  sizeof(storageKey)));
-  assert(strcmp(storageKey, "h63") == 0);
-  assert(flova::makeNvsStorageKey("dsid:65535", storageKey,
-                                  sizeof(storageKey)));
-  assert(strcmp(storageKey, "d65535") == 0);
-  assert(flova::makeNvsStorageKey("flova_l_1_r_127", storageKey,
-                                  sizeof(storageKey)));
-  assert(strcmp(storageKey, "r1_127") == 0);
-  assert(!flova::makeNvsStorageKey("history:256", storageKey,
-                                 sizeof(storageKey)));
-  assert(flova::makeNvsStorageKey("cmd:0", storageKey, sizeof(storageKey)) && !strcmp(storageKey, "c0"));
-  assert(flova::makeNvsStorageKey("cmd:255", storageKey, sizeof(storageKey)) && !strcmp(storageKey, "c255"));
-  assert(!flova::makeNvsStorageKey("cmd:256", storageKey, sizeof(storageKey)));
-  assert(!flova::makeNvsStorageKey("cmd:-1", storageKey, sizeof(storageKey)));
-  assert(!flova::makeNvsStorageKey("unknown", storageKey,
-                                   sizeof(storageKey)));
+  assert(flova::makeNvsStorageKey("config", storageKey, sizeof(storageKey)) && !strcmp(storageKey, "cfg"));
+  assert(flova::makeNvsStorageKey("settings", storageKey, sizeof(storageKey)) && !strcmp(storageKey, "st"));
+  assert(flova::makeNvsStorageKey("recovery_lock", storageKey, sizeof(storageKey)) && !strcmp(storageKey, "rl"));
+  assert(flova::makeNvsStorageKey("prov_pending", storageKey, sizeof(storageKey)) && !strcmp(storageKey, "pp"));
+  assert(flova::makeNvsStorageKey("prov_error", storageKey, sizeof(storageKey)) && !strcmp(storageKey, "pe"));
+  assert(flova::makeNvsStorageKey("ota_pending", storageKey, sizeof(storageKey)) && !strcmp(storageKey, "op"));
+  assert(flova::makeNvsStorageKey("wifi", storageKey, sizeof(storageKey)) && !strcmp(storageKey, "wf"));
+  assert(flova::makeNvsStorageKey("wifi_trial", storageKey, sizeof(storageKey)) && !strcmp(storageKey, "wt"));
+  // Legacy/removed keys must no longer map.
+  assert(!flova::makeNvsStorageKey("cfg_rejected", storageKey, sizeof(storageKey)));
+  assert(!flova::makeNvsStorageKey("history.meta", storageKey, sizeof(storageKey)));
+  assert(!flova::makeNvsStorageKey("history:0", storageKey, sizeof(storageKey)));
+  assert(!flova::makeNvsStorageKey("cmd:0", storageKey, sizeof(storageKey)));
+  assert(!flova::makeNvsStorageKey("dsid:0", storageKey, sizeof(storageKey)));
+  assert(!flova::makeNvsStorageKey("flova_l_1_r_127", storageKey, sizeof(storageKey)));
+  assert(!flova::makeNvsStorageKey("session", storageKey, sizeof(storageKey)));
+  assert(!flova::makeNvsStorageKey("session.pending", storageKey, sizeof(storageKey)));
+  assert(!flova::makeNvsStorageKey("unknown", storageKey, sizeof(storageKey)));
+
+  // Regression: strict UUID hyphen positions, null URL, small sanitize buffer,
+  // and unterminated ProvisioningHandoffImage::lastError.
+  uint8_t parsedUuid[16] = {};
+  assert(flova::detail::parseUuid("00112233-4455-6677-8899-aabbccddeeff", parsedUuid));
+  assert(!flova::detail::parseUuid("----00112233445566778899aabbccddeeff", parsedUuid));
+  assert(strcmp(flova::nativeLinkUrl(nullptr), "") == 0);
+  char smallError[8] = {};
+  flova::sanitizeProvisioningError("", smallError);
+  assert(strcmp(smallError, "bootstr") == 0);
+  memset(image.lastError, 'e', sizeof(image.lastError));
+  assert(!flova::verifyProvisioningImage(image));
 
   return 0;
 }

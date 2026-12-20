@@ -18,7 +18,7 @@
   ],
   "license": "MIT",
   "frameworks": "*",
-  "platforms": "*",
+  "platforms": ["espressif32", "espressif8266"],
   "headers": [
     "FlovaSDK.h",
     "FlovaDevice.h",
@@ -27,8 +27,5 @@
     "FlovaEsp32.h",
     "FlovaEsp8266.h"
   ],
-  "dependencies": {
-    "ArduinoJson": "^6.21.5"
-  },
   "examples": ["examples/*"]
 }

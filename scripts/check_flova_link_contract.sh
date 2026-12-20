@@ -13,9 +13,14 @@ python3 "$repo_dir/scripts/generate_flova_link_vectors.py" --check
 if [ "$mode" = all ]; then
   "$repo_dir/scripts/check_flova_link_hot_path.sh"
   "$repo_dir/scripts/check_passive_esp_ownership.sh"
-  if rg -n 'HeapSelect' "$repo_dir/packages/flova-esp8266/include/FlovaEsp8266Platform.h"; then
+  rc=0
+  rg -n 'HeapSelect' "$repo_dir/packages/flova-esp8266/include/FlovaEsp8266Platform.h" || rc=$?
+  if [ "$rc" -eq 0 ]; then
     echo "ESP8266 transport must use the stock DRAM allocator" >&2
     exit 1
+  elif [ "$rc" -ne 1 ]; then
+    echo "error: ripgrep failed (exit $rc) while checking HeapSelect" >&2
+    exit 2
   fi
 fi
 echo "Flova Link contract checks passed"

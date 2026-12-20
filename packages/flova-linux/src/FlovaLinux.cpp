@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -31,15 +32,50 @@ bool safeComponent(const char* value, bool storageKey = false) {
   return strcmp(value, ".") != 0 && strcmp(value, "..") != 0;
 }
 
-bool syncDirectory(const char* path) {
-  const int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  if (fd < 0) return false;
+bool fsyncRetry(int fd) {
   int result;
   do {
     result = fsync(fd);
   } while (result < 0 && errno == EINTR);
-  close(fd);
   return result == 0;
+}
+
+ssize_t readFull(int fd, void* output, size_t size) {
+  uint8_t* cursor = static_cast<uint8_t*>(output);
+  size_t total = 0;
+  while (total < size) {
+    const ssize_t count = ::read(fd, cursor + total, size - total);
+    if (count == 0) break;
+    if (count < 0) {
+      if (errno == EINTR) continue;
+      return -1;
+    }
+    total += static_cast<size_t>(count);
+  }
+  return static_cast<ssize_t>(total);
+}
+
+bool writeFull(int fd, const void* input, size_t size) {
+  const uint8_t* cursor = static_cast<const uint8_t*>(input);
+  size_t total = 0;
+  while (total < size) {
+    const ssize_t count = ::write(fd, cursor + total, size - total);
+    if (count < 0) {
+      if (errno == EINTR) continue;
+      return false;
+    }
+    if (count == 0) return false;
+    total += static_cast<size_t>(count);
+  }
+  return true;
+}
+
+bool syncDirectory(const char* path) {
+  const int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (fd < 0) return false;
+  const bool ok = fsyncRetry(fd);
+  close(fd);
+  return ok;
 }
 
 bool syncParentDirectory(const char* path) {
@@ -56,7 +92,12 @@ bool syncParentDirectory(const char* path) {
 }
 
 bool makeDirectoryEntry(const char* path) {
-  if (::mkdir(path, 0750) != 0) return errno == EEXIST;
+  struct stat info = {};
+  if (stat(path, &info) == 0) return S_ISDIR(info.st_mode);
+  if (::mkdir(path, 0700) != 0) {
+    if (errno == EEXIST) return stat(path, &info) == 0 && S_ISDIR(info.st_mode);
+    return false;
+  }
   if (syncParentDirectory(path)) return true;
   // A later begin() should retry creation if the new entry could not be synced.
   rmdir(path);
@@ -83,7 +124,7 @@ bool replaceActiveImage(const char* candidate, const char* active, const char* b
   struct stat info;
   if (stat(candidate, &info) != 0 || !S_ISREG(info.st_mode)) return false;
   if (lstat(active, &info) == 0) {
-    char pending[392];
+    char pending[512];
     const int length = snprintf(pending, sizeof(pending), "%s.tmp", backup);
     if (length < 0 || static_cast<size_t>(length) >= sizeof(pending)) return false;
     if (unlink(pending) != 0 && errno != ENOENT) return false;
@@ -107,63 +148,85 @@ bool replaceActiveImage(const char* candidate, const char* active, const char* b
   return activeSynced && candidateSynced;
 }
 
-bool copyFile(const char* source, const char* destination, uint32_t expected,
-              uint32_t* copied, char* digestHex, size_t digestCapacity) {
+flova_linux::OtaStageResult copyFile(const char* source, const char* destination,
+                                     uint32_t expected, char* digestHex,
+                                     size_t digestCapacity) {
+  using flova_linux::OtaStageResult;
   int input = open(source, O_RDONLY | O_CLOEXEC);
-  if (input < 0) return false;
-  int output = open(destination, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC,
-                    0640);
+  if (input < 0) return OtaStageResult::DownloadUnavailable;
+  unlink(destination);
+  int output = open(destination, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                    0600);
   if (output < 0) {
     close(input);
-    return false;
+    return OtaStageResult::StorageFailure;
   }
-  uint8_t buffer[4096];
-  uint32_t total = 0;
   EVP_MD_CTX* digest = EVP_MD_CTX_new();
   if (!digest || EVP_DigestInit_ex(digest, EVP_sha256(), nullptr) != 1) {
     if (digest) EVP_MD_CTX_free(digest);
     close(output);
     close(input);
-    return false;
+    return OtaStageResult::HashUnavailable;
   }
-  bool ok = true;
+  uint8_t buffer[4096];
+  uint32_t total = 0;
+  OtaStageResult status = OtaStageResult::Staged;
   for (;;) {
-    const ssize_t count = read(input, buffer, sizeof(buffer));
+    const ssize_t count = ::read(input, buffer, sizeof(buffer));
     if (count == 0) break;
-    if (count < 0 || total > UINT32_MAX - static_cast<uint32_t>(count) ||
-        (expected && total + static_cast<uint32_t>(count) > expected) ||
-        write(output, buffer, static_cast<size_t>(count)) != count) {
-      ok = false;
+    if (count < 0) {
+      if (errno == EINTR) continue;
+      status = OtaStageResult::DownloadUnavailable;
+      break;
+    }
+    if (total > UINT32_MAX - static_cast<uint32_t>(count) ||
+        (expected && total + static_cast<uint32_t>(count) > expected)) {
+      status = OtaStageResult::SizeMismatch;
+      break;
+    }
+    if (!writeFull(output, buffer, static_cast<size_t>(count))) {
+      status = OtaStageResult::StorageFailure;
       break;
     }
     if (EVP_DigestUpdate(digest, buffer, static_cast<size_t>(count)) != 1) {
-      ok = false;
+      status = OtaStageResult::HashUnavailable;
       break;
     }
     total += static_cast<uint32_t>(count);
   }
-  if (expected && total != expected) ok = false;
-  if (copied) *copied = total;
-  if (ok) {
-    struct stat info;
-    ok = fstat(output, &info) == 0 && fchmod(output, (info.st_mode & 0777) | S_IXUSR) == 0;
+  if (status == OtaStageResult::Staged && expected && total != expected)
+    status = OtaStageResult::SizeMismatch;
+  if (status == OtaStageResult::Staged) {
+    if (fchmod(output, 0700) != 0)
+      status = OtaStageResult::StorageFailure;
   }
-  if (fsync(output) != 0) ok = false;
+  if (!fsyncRetry(output) && status == OtaStageResult::Staged)
+    status = OtaStageResult::StorageFailure;
   close(output);
   close(input);
-  if (ok && digestHex && digestCapacity >= 65) {
+  if (status == OtaStageResult::Staged && digestHex && digestCapacity >= 65) {
     uint8_t digestBytes[EVP_MAX_MD_SIZE] = {};
     unsigned digestLength = 0;
     if (EVP_DigestFinal_ex(digest, digestBytes, &digestLength) != 1 ||
         digestLength != 32) {
-      ok = false;
+      status = OtaStageResult::HashUnavailable;
+    } else {
+      for (size_t i = 0; i < 32; ++i)
+        snprintf(digestHex + i * 2, 3, "%02x", digestBytes[i]);
+      digestHex[64] = 0;
     }
-    for (size_t i = 0; i < sizeof(digestBytes); ++i)
-      if (i < digestLength) snprintf(digestHex + i * 2, 3, "%02x", digestBytes[i]);
-    if (digestLength == 32) digestHex[64] = 0;
   }
   EVP_MD_CTX_free(digest);
-  return ok;
+  return status;
+}
+
+template <size_t N>
+void copyPathChecked(const char* source, char (&dest)[N]) {
+  dest[0] = 0;
+  if (!source) return;
+  const size_t length = strnlen(source, N);
+  if (length >= N) return;
+  memcpy(dest, source, length + 1);
 }
 
 }  // namespace
@@ -184,10 +247,7 @@ void Clock::setUtc(uint64_t value, uint64_t) {
 }
 
 FileStorage::FileStorage(const char* directory) : directory_{} {
-  if (directory) {
-    strncpy(directory_, directory, sizeof(directory_) - 1);
-    directory_[sizeof(directory_) - 1] = 0;
-  }
+  copyPathChecked(directory, directory_);
 }
 
 bool FileStorage::begin() { return directory_[0] && makeDirectory(directory_); }
@@ -195,43 +255,45 @@ bool FileStorage::begin() { return directory_[0] && makeDirectory(directory_); }
 bool FileStorage::pathFor(const char* key, char* output, size_t capacity) const {
   // Runtime records use colon-separated namespaces. They are single POSIX
   // filename components; OTA version names retain the stricter validation.
-  if (!safeComponent(key, true) || !output ||
-      snprintf(output, capacity, "%s/%s", directory_, key) >=
-          static_cast<int>(capacity))
+  if (!directory_[0] || !safeComponent(key, true) || !output || !capacity)
     return false;
-  return true;
+  const int written = snprintf(output, capacity, "%s/%s", directory_, key);
+  return written > 0 && static_cast<size_t>(written) < capacity;
 }
 
 size_t FileStorage::recordSize(const char* key) {
   char path[sizeof(directory_) + 128] = {};
   struct stat info = {};
-  return pathFor(key, path, sizeof(path)) && !stat(path, &info) ? info.st_size : 0;
+  return pathFor(key, path, sizeof(path)) && stat(path, &info) == 0 &&
+                 S_ISREG(info.st_mode) && info.st_size >= 0
+             ? static_cast<size_t>(info.st_size)
+             : 0;
 }
 
 bool FileStorage::read(const char* key, void* output, size_t size) {
   char path[sizeof(directory_) + 128] = {};
   if (!pathFor(key, path, sizeof(path)) || !output) return false;
-  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
   if (fd < 0) return false;
-  const ssize_t count = ::read(fd, output, size);
+  const ssize_t count = readFull(fd, output, size);
   uint8_t extra = 0;
-  const bool ok = count == static_cast<ssize_t>(size) &&
-                 ::read(fd, &extra, sizeof(extra)) == 0;
+  ssize_t tail;
+  do {
+    tail = ::read(fd, &extra, sizeof(extra));
+  } while (tail < 0 && errno == EINTR);
   close(fd);
-  return ok;
+  return count == static_cast<ssize_t>(size) && tail == 0;
 }
 
 bool FileStorage::write(const char* key, const void* value, size_t size) {
   char path[sizeof(directory_) + 128] = {};
   char pending[sizeof(path) + 8] = {};
-  if (!pathFor(key, path, sizeof(path)) || !value ||
-      snprintf(pending, sizeof(pending), "%s.tmp", path) >=
-          static_cast<int>(sizeof(pending)))
-    return false;
-  int fd = open(pending, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0640);
+  if (!pathFor(key, path, sizeof(path)) || !value) return false;
+  const int length = snprintf(pending, sizeof(pending), "%s.tmp", path);
+  if (length <= 0 || static_cast<size_t>(length) >= sizeof(pending)) return false;
+  int fd = open(pending, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
   if (fd < 0) return false;
-  const ssize_t written = ::write(fd, value, size);
-  const bool ok = written == static_cast<ssize_t>(size) && fsync(fd) == 0;
+  const bool ok = writeFull(fd, value, size) && fsyncRetry(fd);
   close(fd);
   if (!ok || rename(pending, path) != 0) {
     unlink(pending);
@@ -250,8 +312,9 @@ bool FileStorage::remove(const char* key) {
 bool FileStorage::clear() {
   // Runtime keys are intentionally explicit and bounded. Unknown files remain
   // untouched so applications can share the directory safely.
-  static const char* const keys[] = {"session", "session.pending", "config",
-                                     "prov_pending", "ota_pending"};
+  static const char* const keys[] = {"config", "settings", "recovery_lock",
+                                     "prov_pending", "prov_error",
+                                     "ota_pending", "wifi", "wifi_trial"};
   bool ok = true;
   for (const char* key : keys) ok = remove(key) && ok;
   return ok;
@@ -275,24 +338,22 @@ void Logger::log(const char* message) {
 
 OtaUpdater::OtaUpdater(const char* root, const char* activeLink)
     : root_{}, activeLink_{} {
-  if (root) strncpy(root_, root, sizeof(root_) - 1);
-  if (activeLink) strncpy(activeLink_, activeLink, sizeof(activeLink_) - 1);
+  copyPathChecked(root, root_);
+  copyPathChecked(activeLink, activeLink_);
 }
 
 bool OtaUpdater::pathFor(const char* suffix, const char* version, char* output,
                          size_t capacity) const {
-  if (!safeComponent(version) || !output ||
-      snprintf(output, capacity, "%s/%s-%s", root_, suffix, version) >=
-          static_cast<int>(capacity))
-    return false;
-  return true;
+  if (!root_[0] || !safeComponent(version) || !output || !capacity) return false;
+  const int written = snprintf(output, capacity, "%s/%s-%s", root_, suffix, version);
+  return written > 0 && static_cast<size_t>(written) < capacity;
 }
 
 OtaStageResult OtaUpdater::stage(const char* sourcePath, const char* version,
                                  uint32_t expectedBytes,
                                  const char* expectedSha256) {
-  if (!sourcePath || !safeComponent(version) || !expectedBytes ||
-      !expectedSha256 || strlen(expectedSha256) != 64)
+  if (!root_[0] || !activeLink_[0] || !sourcePath || !safeComponent(version) ||
+      !expectedBytes || !expectedSha256 || strlen(expectedSha256) != 64)
     return OtaStageResult::InvalidOffer;
   if (!makeDirectory(root_)) return OtaStageResult::StorageFailure;
   char destination[sizeof(root_) + 128] = {};
@@ -300,15 +361,14 @@ OtaStageResult OtaUpdater::stage(const char* sourcePath, const char* version,
     return OtaStageResult::InvalidOffer;
   char pending[sizeof(destination) + 8];
   const int length = snprintf(pending, sizeof(pending), "%s/.stage.pending", root_);
-  if (length < 0 || static_cast<size_t>(length) >= sizeof(pending))
+  if (length <= 0 || static_cast<size_t>(length) >= sizeof(pending))
     return OtaStageResult::InvalidOffer;
-  uint32_t copied = 0;
   char digest[65] = {};
-  if (!copyFile(sourcePath, pending, expectedBytes, &copied, digest,
-                sizeof(digest))) {
+  const OtaStageResult result =
+      copyFile(sourcePath, pending, expectedBytes, digest, sizeof(digest));
+  if (result != OtaStageResult::Staged) {
     unlink(pending);
-    return copied != expectedBytes ? OtaStageResult::SizeMismatch
-                                   : OtaStageResult::DownloadUnavailable;
+    return result;
   }
   if (strcasecmp(digest, expectedSha256) != 0) {
     unlink(pending);
@@ -323,29 +383,30 @@ OtaStageResult OtaUpdater::stage(const char* sourcePath, const char* version,
 }
 
 bool OtaUpdater::activate(const char* version) {
+  if (!root_[0] || !activeLink_[0]) return false;
   char staged[sizeof(root_) + 128] = {};
   if (!pathFor("staged", version, staged, sizeof(staged))) return false;
   char previous[sizeof(root_) + 128] = {};
-  if (snprintf(previous, sizeof(previous), "%s/previous", root_) >=
-      static_cast<int>(sizeof(previous)))
-    return false;
+  const int length = snprintf(previous, sizeof(previous), "%s/previous", root_);
+  if (length <= 0 || static_cast<size_t>(length) >= sizeof(previous)) return false;
   return replaceActiveImage(staged, activeLink_, previous);
 }
 
 bool OtaUpdater::confirm(const char* version) {
-  if (!safeComponent(version) || access(activeLink_, F_OK) != 0) return false;
+  if (!root_[0] || !activeLink_[0] || !safeComponent(version) ||
+      access(activeLink_, F_OK) != 0) return false;
   char confirmed[sizeof(root_) + 128] = {};
   char pending[sizeof(confirmed) + 8] = {};
-  if (snprintf(confirmed, sizeof(confirmed), "%s/confirmed", root_) >=
-          static_cast<int>(sizeof(confirmed)) ||
-      snprintf(pending, sizeof(pending), "%s.tmp", confirmed) >=
-          static_cast<int>(sizeof(pending)))
+  const int confirmedLen = snprintf(confirmed, sizeof(confirmed), "%s/confirmed", root_);
+  const int pendingLen = confirmedLen > 0
+                             ? snprintf(pending, sizeof(pending), "%s.tmp", confirmed)
+                             : -1;
+  if (confirmedLen <= 0 || static_cast<size_t>(confirmedLen) >= sizeof(confirmed) ||
+      pendingLen <= 0 || static_cast<size_t>(pendingLen) >= sizeof(pending))
     return false;
-  int fd = open(pending, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0640);
+  int fd = open(pending, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
   if (fd < 0) return false;
-  const size_t length = strlen(version);
-  const bool ok = write(fd, version, length) == static_cast<ssize_t>(length) &&
-                  fsync(fd) == 0;
+  const bool ok = writeFull(fd, version, strlen(version)) && fsyncRetry(fd);
   close(fd);
   if (!ok || rename(pending, confirmed) != 0) {
     unlink(pending);
@@ -355,13 +416,13 @@ bool OtaUpdater::confirm(const char* version) {
 }
 
 bool OtaUpdater::rollback() {
+  if (!root_[0] || !activeLink_[0]) return false;
   char previous[sizeof(root_) + 128] = {};
-  if (snprintf(previous, sizeof(previous), "%s/previous", root_) >=
-      static_cast<int>(sizeof(previous)))
-    return false;
   char failed[sizeof(root_) + 128] = {};
-  if (snprintf(failed, sizeof(failed), "%s/failed", root_) >=
-      static_cast<int>(sizeof(failed)))
+  const int prevLen = snprintf(previous, sizeof(previous), "%s/previous", root_);
+  const int failLen = snprintf(failed, sizeof(failed), "%s/failed", root_);
+  if (prevLen <= 0 || static_cast<size_t>(prevLen) >= sizeof(previous) ||
+      failLen <= 0 || static_cast<size_t>(failLen) >= sizeof(failed))
     return false;
   return replaceActiveImage(previous, activeLink_, failed);
 }

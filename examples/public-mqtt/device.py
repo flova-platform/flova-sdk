@@ -38,6 +38,11 @@ def apply(db, route, body):
             )
             answer = dict(body, status="ok")
         db.execute("INSERT INTO state VALUES (?, ?)", (command_id, json.dumps(answer)))
+        db.execute(
+            "DELETE FROM state WHERE key NOT IN ('settings', 'relay') "
+            "AND rowid NOT IN (SELECT rowid FROM state WHERE key NOT IN ('settings', 'relay') "
+            "ORDER BY rowid DESC LIMIT 1000)"
+        )
         return "result", answer
 
 
@@ -73,11 +78,17 @@ def session(db, device, host, port, password):
         route = msg.topic[len(prefix) :]
         if msg.retain or len(msg.payload) > 512:
             return
-        body = json.loads(msg.payload)
-        if route == "status":
-            print("Server", body, flush=True)
+        try:
+            body = json.loads(msg.payload)
+            if not isinstance(body, dict):
+                return
+            if route == "status":
+                print("Server", body, flush=True)
+                return
+            topic, answer = apply(db, route, body)
+        except (ValueError, KeyError, TypeError) as error:
+            print("Ignoring malformed payload:", error, flush=True)
             return
-        topic, answer = apply(db, route, body)
         c.publish(
             prefix + topic,
             json.dumps(answer, separators=(",", ":"), ensure_ascii=False),

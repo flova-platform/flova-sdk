@@ -1,10 +1,10 @@
 #pragma once
 
+#include <esp_system.h>
 #include <Preferences.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include <stdio.h>
-#include <time.h>
 
 #include <FlovaRuntimeServices.h>
 #include <FlovaEsp32StorageKey.h>
@@ -27,7 +27,7 @@ class FlovaEsp32Storage : public flova::Storage {
   }
   bool read(const char* key, void* output, size_t size) override {
     char physical[16] = {};
-    return ready_ && output && size <= kMaximumRecordBytes &&
+    return ready_ && output && size && size <= kMaximumRecordBytes &&
            flova::makeNvsStorageKey(key, physical, sizeof(physical)) &&
            preferences_.isKey(physical) &&
            preferences_.getBytesLength(physical) == size &&
@@ -68,15 +68,25 @@ class FlovaEsp32ObservedNetwork final : public FlovaNetworkRuntime {
   bool connected() const override { return WiFi.status() == WL_CONNECTED; }
 };
 
+namespace flova {
+namespace esp32 {
+namespace detail {
+inline void recoverStation(FlovaNetworkRuntime& network, bool reset) {
+  if (WiFi.getMode() & WIFI_MODE_AP) return;
+  WiFi.disconnect(reset, false);
+  network.begin();
+}
+}  // namespace detail
+}  // namespace esp32
+}  // namespace flova
+
 class FlovaEsp32StoredNetwork final : public FlovaWifiNetworkRuntime {
  public:
   explicit FlovaEsp32StoredNetwork(FlovaEsp32Storage& storage)
       : storage_(storage) {}
 
   void recoverStation(bool reset) {
-    if (WiFi.getMode() & WIFI_MODE_AP) return;
-    WiFi.disconnect(reset, false);
-    begin();
+    flova::esp32::detail::recoverStation(*this, reset);
   }
 
   bool begin() override {
@@ -91,10 +101,11 @@ class FlovaEsp32StoredNetwork final : public FlovaWifiNetworkRuntime {
   bool connectWifi(const flova::WifiRuntimeData& wifi) override {
     if (!flova::validWifiRuntimeData(wifi)) return false;
     WiFi.persistent(false);
-    WiFi.mode((WiFi.getMode() & WIFI_MODE_AP) ? WIFI_AP_STA : WIFI_STA);
+    if (!WiFi.mode((WiFi.getMode() & WIFI_MODE_AP) ? WIFI_AP_STA : WIFI_STA))
+      return false;
     WiFi.setAutoReconnect(true);
-    WiFi.begin(wifi.ssid, wifi.password);
-    return true;
+    const wl_status_t status = WiFi.begin(wifi.ssid, wifi.password);
+    return status != WL_CONNECT_FAILED && status != WL_NO_SHIELD;
   }
 
   bool stop() override {
@@ -103,7 +114,9 @@ class FlovaEsp32StoredNetwork final : public FlovaWifiNetworkRuntime {
   }
   bool clearCredentials() override {
     WiFi.disconnect(true, true);
-    return storage_.remove("wifi") && storage_.remove("wifi_trial");
+    const bool removedWifi = storage_.remove("wifi");
+    const bool removedTrial = storage_.remove("wifi_trial");
+    return removedWifi && removedTrial;
   }
 
   bool connected() const override { return WiFi.status() == WL_CONNECTED; }
@@ -121,12 +134,10 @@ class FlovaEsp32StoredNetwork final : public FlovaWifiNetworkRuntime {
 class FlovaEsp32PlatformNetwork final : public FlovaNetworkRuntime {
  public:
   void recoverStation(bool reset) {
-    if (WiFi.getMode() & WIFI_MODE_AP) return;
-    WiFi.disconnect(reset, false);
-    begin();
+    flova::esp32::detail::recoverStation(*this, reset);
   }
   bool begin() override {
-    WiFi.mode(WIFI_STA);
+    if (!WiFi.mode(WIFI_STA)) return false;
     WiFi.setAutoReconnect(true);
     const wl_status_t status = WiFi.begin();
     return status != WL_CONNECT_FAILED && status != WL_NO_SHIELD;
@@ -134,6 +145,11 @@ class FlovaEsp32PlatformNetwork final : public FlovaNetworkRuntime {
 
   bool stop() override {
     if (WiFi.getMode() & WIFI_MODE_STA) WiFi.disconnect(false, false);
+    return true;
+  }
+
+  bool clearCredentials() override {
+    WiFi.disconnect(true, true);
     return true;
   }
 
@@ -159,6 +175,26 @@ class FlovaEsp32Identity final : public FlovaBoardIdentity {
 
  private:
   const char* firmwareTarget_;
+};
+
+// Minimal 5-byte deferred restart helper for builds without SoftAP recovery.
+class FlovaEsp32RestartTimer final {
+ public:
+  void requestRestart(uint32_t now) {
+    if (!pending_) {
+      pending_ = true;
+      requestedAt_ = now;
+    }
+  }
+  void cancel() { pending_ = false; }
+  void restartIfDue(uint32_t now) {
+    if (pending_ && static_cast<uint32_t>(now - requestedAt_) >= 1000UL) ESP.restart();
+  }
+  const char* error() const { return ""; }
+
+ private:
+  uint32_t requestedAt_ = 0;
+  bool pending_ = false;
 };
 
 // The managed composition owns restart policy; passive applications do not.

@@ -29,9 +29,7 @@
   ],
   "headers": ["FlovaArduino.h"],
   "dependencies": {
-    "Flova Embedded SDK": "^2.0.0",
-    "flova-link": "^1.0.0",
-    "ArduinoJson": "^6.21.5"
+    "Flova Embedded SDK": "^2.0.0"
   },
   "build": {
     "includeDir": "include"

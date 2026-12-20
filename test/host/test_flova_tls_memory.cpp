@@ -43,5 +43,12 @@ int main() {
   heap.dramFree += 4097;
   assert(tlsResourceStatusFor(heap, TlsUse::Ota, 2048, 512, 3408, 3064,
                               false) == TlsResourceStatus::Ready);
+  // OTA also requires a contiguous 4096-byte sector buffer even after thunk stack exists.
+  heap.dramMaxBlock = 4095;
+  assert(tlsResourceStatusFor(heap, TlsUse::Ota, 2048, 512, 3408, 3064,
+                              true) == TlsResourceStatus::InsufficientMemory);
+  heap.dramMaxBlock = 4096 + kTlsDramBlockReserveBytes;
+  assert(tlsResourceStatusFor(heap, TlsUse::Ota, 2048, 512, 3408, 3064,
+                              true) == TlsResourceStatus::Ready);
   return 0;
 }

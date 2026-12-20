@@ -68,4 +68,10 @@ if grep -F -q -- '-DFLOVA_FIRMWARE_VERSION=' "$repo_dir/platformio.ini"; then
   exit 1
 fi
 
+cmake_version=$(sed -n 's/^project(flova_sdk_core VERSION \([^ ]*\).*/\1/p' "$repo_dir/CMakeLists.txt" | head -n 1)
+[ "$cmake_version" = "$version" ] || {
+  echo "CMakeLists.txt VERSION does not match $version: $cmake_version" >&2
+  exit 1
+}
+
 printf 'Flova version consistent: %s\n' "$version"

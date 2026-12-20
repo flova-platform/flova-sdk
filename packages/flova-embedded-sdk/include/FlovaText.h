@@ -14,12 +14,12 @@ class Text {
   Text(const char* value, size_t length) {
     if (!length) return;
     if (!value || length > SIZE_MAX - sizeof(Header) - 1 || memchr(value, 0, length)) {
-      valid_ = false;
+      header_ = invalidSentinel();
       return;
     }
     header_ = static_cast<Header*>(malloc(sizeof(Header) + length + 1));
     if (!header_) {
-      valid_ = false;
+      header_ = invalidSentinel();
       return;
     }
     header_->refs = 1;
@@ -28,28 +28,47 @@ class Text {
     memcpy(bytes, value, length);
     bytes[length] = 0;
   }
-  Text(const Text& other) : header_(other.header_), valid_(other.valid_) {
-    if (header_) ++header_->refs;
+  Text(const Text& other) : header_(other.header_) {
+    retain(header_);
+  }
+  Text(Text&& other) noexcept : header_(other.header_) {
+    other.header_ = nullptr;
   }
   Text& operator=(const Text& other) {
-    if (other.header_) ++other.header_->refs;
+    retain(other.header_);
     release();
     header_ = other.header_;
-    valid_ = other.valid_;
+    return *this;
+  }
+  Text& operator=(Text&& other) noexcept {
+    if (this != &other) {
+      release();
+      header_ = other.header_;
+      other.header_ = nullptr;
+    }
     return *this;
   }
   ~Text() { release(); }
-  const char* c_str() const { return header_ ? reinterpret_cast<const char*>(header_ + 1) : ""; }
-  size_t size() const { return header_ ? header_->length : 0; }
-  bool empty() const { return !header_; }
-  bool valid() const { return valid_; }
+  const char* c_str() const {
+    return hasHeapHeader() ? reinterpret_cast<const char*>(header_ + 1) : "";
+  }
+  size_t size() const { return hasHeapHeader() ? header_->length : 0; }
+  bool empty() const { return !hasHeapHeader(); }
+  bool valid() const { return header_ != invalidSentinel(); }
 
  private:
   struct Header { size_t refs, length; };
   Header* header_ = nullptr;
-  bool valid_ = true;
+  static Header* invalidSentinel() {
+    static Header sentinel = {1, 0};
+    return &sentinel;
+  }
+  bool hasHeapHeader() const { return header_ && header_ != invalidSentinel(); }
+  static void retain(Header* header) {
+    if (header && header != invalidSentinel()) ++header->refs;
+  }
   void release() {
-    if (header_ && !--header_->refs) free(header_);
+    if (hasHeapHeader() && !--header_->refs) free(header_);
   }
 };
 

@@ -41,13 +41,14 @@ set_tests_properties(flova-linux-transport-test PROPERTIES TIMEOUT 10)
 
 flova_test(linux)
 target_link_libraries(flova-linux-test PRIVATE flova-linux "-Wl,--wrap=fsync" "-Wl,--wrap=rename")
-file(MAKE_DIRECTORY "${CMAKE_SOURCE_DIR}/../tmp")
-set_tests_properties(flova-linux-test PROPERTIES ENVIRONMENT "TMPDIR=${CMAKE_SOURCE_DIR}/../tmp")
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tmp")
+set_tests_properties(flova-linux-test PROPERTIES ENVIRONMENT "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}/tmp")
 
 # These options change the compiled API, so each mode needs its own binary.
 foreach(mode IN ITEMS production development)
   set(target flova-provisioning-security-${mode}-test)
   add_executable(${target} test_flova_provisioning_security.cpp)
+  target_link_libraries(${target} PRIVATE flova-core)
   target_include_directories(${target} PRIVATE ${PROJECT_SOURCE_DIR}/packages/flova-arduino/include)
   if(mode STREQUAL "development")
     target_compile_definitions(${target} PRIVATE FLOVA_ALLOW_UNAUTHENTICATED_PROVISIONING=1)
@@ -57,8 +58,8 @@ endforeach()
 
 function(add_flova_logging_test target)
   add_executable(${target} test_flova_logging.cpp)
-  target_include_directories(${target} PRIVATE
-    ${PROJECT_SOURCE_DIR}/packages/flova-embedded-sdk/include ${PROJECT_SOURCE_DIR}/packages/flova-arduino/include)
+  target_link_libraries(${target} PRIVATE flova-core)
+  target_include_directories(${target} PRIVATE ${PROJECT_SOURCE_DIR}/packages/flova-arduino/include)
   add_test(NAME ${target} COMMAND ${target})
 endfunction()
 

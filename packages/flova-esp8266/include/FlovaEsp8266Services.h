@@ -2,6 +2,7 @@
 
 #include <FlovaEsp8266StationRetry.h>
 
+#include <FlovaEsp8266FlashLog.h>
 #include <FlovaFlashLog.h>
 
 #include <ESP8266WiFi.h>
@@ -9,10 +10,9 @@
 #include <WiFiUdp.h>
 #include <stdio.h>
 #include <string.h>
-#include <time.h>
+#include <user_interface.h>
 
 #include <FlovaRuntimeServices.h>
-#include <FlovaDevice.h>
 #include <FlovaWifiProvisioning.h>
 #include <FlovaWifiRecovery.h>
 #include <adapters/ArduinoFlovaUtcBootstrap.h>
@@ -49,14 +49,19 @@ class FlovaEsp8266Storage : public flova::Storage {
   }
 
   size_t recordSize(const char* key) override {
-    char path[56] = {}, backup[64] = {};
+    char path[36] = {}, backup[42] = {};
     if (!mounted_ || !makePaths(key, path, sizeof(path), backup, sizeof(backup))) return 0;
     File file = LittleFS.open(path, "r");
-    if (!file) file = LittleFS.open(backup, "r");
-    return file ? file.size() : 0;
+    if (!file || file.size() == 0) {
+      if (file) file.close();
+      file = LittleFS.open(backup, "r");
+    }
+    const size_t size = file ? file.size() : 0;
+    if (file) file.close();
+    return size;
   }
   bool read(const char* key, void* output, size_t size) override {
-    char path[56] = {}, backup[64] = {};
+    char path[36] = {}, backup[42] = {};
     if (!mounted_) {
       setError("not_ready");
       return false;
@@ -72,14 +77,17 @@ class FlovaEsp8266Storage : public flova::Storage {
   }
 
   bool write(const char* key, const void* value, size_t size) override {
-    char path[56] = {}, next[64] = {}, backup[64] = {};
+    char path[36] = {}, next[40] = {}, backup[42] = {};
     if (!mounted_) {
       setError("not_ready");
       return false;
     }
-    if (!makePath(key, path, sizeof(path)) ||
-        FLOVA_FORMAT(next, sizeof(next), "%s.next", path) >= static_cast<int>(sizeof(next)) ||
-        FLOVA_FORMAT(backup, sizeof(backup), "%s.backup", path) >= static_cast<int>(sizeof(backup)) ||
+    const int nextLen = makePath(key, path, sizeof(path))
+                            ? FLOVA_FORMAT(next, sizeof(next), "%s.next", path) : -1;
+    const int backupLen = nextLen > 0
+                            ? FLOVA_FORMAT(backup, sizeof(backup), "%s.backup", path) : -1;
+    if (nextLen <= 0 || static_cast<size_t>(nextLen) >= sizeof(next) ||
+        backupLen <= 0 || static_cast<size_t>(backupLen) >= sizeof(backup) ||
         !value || !size || size > kMaximumRecordBytes) {
       setError("arguments");
       return false;
@@ -132,6 +140,7 @@ class FlovaEsp8266Storage : public flova::Storage {
       }
     }
     if (!LittleFS.rename(next, path)) {
+      LittleFS.remove(next);
       if (!LittleFS.exists(path) && LittleFS.exists(backup))
         LittleFS.rename(backup, path);
       setError("rename_primary");
@@ -149,16 +158,17 @@ class FlovaEsp8266Storage : public flova::Storage {
   }
 
   bool remove(const char* key) override {
-    char path[56] = {}, next[64] = {}, backup[64] = {};
+    char path[36] = {}, next[40] = {}, backup[42] = {};
     if (!mounted_) {
       setError("not_ready");
       return false;
     }
-    if (!makePath(key, path, sizeof(path)) ||
-        FLOVA_FORMAT(next, sizeof(next), "%s.next", path) >=
-            static_cast<int>(sizeof(next)) ||
-        FLOVA_FORMAT(backup, sizeof(backup), "%s.backup", path) >=
-            static_cast<int>(sizeof(backup))) {
+    const int nextLen = makePath(key, path, sizeof(path))
+                            ? FLOVA_FORMAT(next, sizeof(next), "%s.next", path) : -1;
+    const int backupLen = nextLen > 0
+                            ? FLOVA_FORMAT(backup, sizeof(backup), "%s.backup", path) : -1;
+    if (nextLen <= 0 || static_cast<size_t>(nextLen) >= sizeof(next) ||
+        backupLen <= 0 || static_cast<size_t>(backupLen) >= sizeof(backup)) {
       setError("arguments");
       return false;
     }
@@ -175,10 +185,26 @@ class FlovaEsp8266Storage : public flova::Storage {
   }
   bool clear() override {
     if (!mounted_) return false;
-    Dir directory = LittleFS.openDir("/flova");
-    bool ok = true;
-    while (directory.next()) ok = LittleFS.remove(String("/flova/") + directory.fileName()) && ok;
-    return ok;
+    // Remove one entry per directory scan so LittleFS metadata compaction
+    // cannot skip entries during iteration, and avoid heap String churn.
+    for (unsigned attempt = 0; attempt < 64; ++attempt) {
+      char path[48] = {};
+      bool found = false;
+      {
+        Dir directory = LittleFS.openDir("/flova");
+        if (directory.next()) {
+          const int written = FLOVA_FORMAT(path, sizeof(path), "/flova/%s",
+                                           directory.fileName().c_str());
+          if (written <= 0 || static_cast<size_t>(written) >= sizeof(path))
+            return false;
+          found = true;
+        }
+      }
+      if (!found) return true;
+      if (!LittleFS.remove(path)) return false;
+      yield();
+    }
+    return false;
   }
 
   // Safe for diagnostics: this is an internal operation stage, never a path,
@@ -243,7 +269,7 @@ class FlovaEsp8266Storage : public flova::Storage {
       const size_t count = size - offset < sizeof(chunk)
                                ? size - offset
                                : sizeof(chunk);
-      if (file.read(chunk, count) != static_cast<int>(count) ||
+      if (file.read(chunk, count) != count ||
           memcmp(chunk, expected + offset, count) != 0) {
         file.close();
         return false;
@@ -308,6 +334,7 @@ class FlovaEsp8266StoredNetwork final : public FlovaWifiNetworkRuntime {
 
   void recoverStation(bool reset) {
     if (!credentials_.ssid[0] || (WiFi.getMode() & WIFI_AP)) return;
+    retry_.poll(0, false);
     WiFi.persistent(false);
     if (reset) WiFi.enableSTA(false);
     else WiFi.disconnect(false);
@@ -343,7 +370,9 @@ class FlovaEsp8266StoredNetwork final : public FlovaWifiNetworkRuntime {
   bool clearCredentials() override {
     credentials_ = {};
     WiFi.disconnect(true);
-    return storage_.remove("wifi") && storage_.remove("wifi_trial");
+    const bool removedWifi = storage_.remove("wifi");
+    const bool removedTrial = storage_.remove("wifi_trial");
+    return removedWifi && removedTrial;
   }
 
  private:
@@ -366,16 +395,39 @@ class FlovaEsp8266Identity final : public FlovaBoardIdentity {
       : firmwareTarget_(firmwareTarget) {}
 
   bool hardwareId(char* output, size_t capacity) const override {
-    return output && capacity >= 24 &&
-           FLOVA_FORMAT(output, capacity, "esp8266-%06lx",
-                    static_cast<unsigned long>(ESP.getChipId())) > 0;
+    if (!output || capacity < 24) return false;
+    const int written = FLOVA_FORMAT(output, capacity, "esp8266-%06lx",
+                                     static_cast<unsigned long>(ESP.getChipId()));
+    return written > 0 && static_cast<size_t>(written) < capacity;
   }
 
   const char* firmwareTarget() const override { return firmwareTarget_; }
-  uint32_t resetReason() const override { return ESP.getResetInfoPtr()->reason; }
+  uint32_t resetReason() const override {
+    const rst_info* info = ESP.getResetInfoPtr();
+    return info ? info->reason : 0;
+  }
 
  private:
   const char* firmwareTarget_;
+};
+
+// Minimal 5-byte deferred restart helper for builds without SoftAP recovery.
+class FlovaEsp8266RestartTimer final {
+ public:
+  void requestRestart(uint32_t now) {
+    if (!pending_) {
+      pending_ = true;
+      requestedAt_ = now;
+    }
+  }
+  void restartIfDue(uint32_t now) {
+    if (pending_ && static_cast<uint32_t>(now - requestedAt_) >= 1000UL) ESP.restart();
+  }
+  const char* error() const { return ""; }
+
+ private:
+  uint32_t requestedAt_ = 0;
+  bool pending_ = false;
 };
 
 // The managed composition owns restart policy; passive applications do not.

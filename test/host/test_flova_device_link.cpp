@@ -1,4 +1,3 @@
-#include <FlovaSha256.h>
 #include <FlovaRecovery.h>
 #include <adapters/ArduinoFlovaLink.h>
 #include <FlovaEsp8266StationRetry.h>
@@ -396,13 +395,6 @@ static bool verifyProlongedFailure() {
 
 int main() {
   Entropy entropy;
-  // Verify the SHA-256 primitive used by OTA.
-  const uint8_t token[] = {'a', 'b', 'c'};
-  const uint8_t expected[] = {
-      0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
-      0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad};
-  const auto digest = flova::detail::Sha256::hash(token, sizeof(token));
-  if (memcmp(digest.bytes, expected, sizeof(expected))) return 1;
   assert(verifyProlongedFailure());
   assert(verifyStationRetry());
   assert(verifyAllocationRecovery(entropy));
@@ -525,5 +517,53 @@ int main() {
     peer.feed({0x11, 3, 1, 245}); // 501-byte payload is impossible
     link.loop();
     assert(!link.connected());
+  }
+  {
+    // Regression: bootstrap rejects AUTH_OK (0x02) and fails immediately on malformed 0x07/0x08.
+    TlsPeer peer; ArduinoDeviceLink link(peer, entropy);
+    assert(link.configure("tls://device.example:9444"));
+    assert(link.connectBootstrap("ttttttttttttttttttttttttttttttttttttttttttt", "esp8266-test",
+                                 "universal_esp8266", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"));
+    tick(link);
+    peer.feed({0x02, 3, 0, 1, 0, 0, 0, 0, 0});
+    link.loop();
+    assert(!link.connected());
+    char error[48] = {};
+    assert(link.takeBootstrapError(error, sizeof(error)));
+    assert(strcmp(error, "bootstrap_unexpected_auth_ok") == 0);
+
+    assert(link.connectBootstrap("ttttttttttttttttttttttttttttttttttttttttttt", "esp8266-test",
+                                 "universal_esp8266", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"));
+    tick(link);
+    peer.feed({0x08, 3, 0, 1, 0, 0, 0, 0, 0}); // malformed bootstrap error frame
+    link.loop();
+    assert(!link.connected());
+    assert(link.takeBootstrapError(error, sizeof(error)));
+    assert(strcmp(error, "bootstrap_error_decode_failed") == 0);
+  }
+  {
+    // Pass 2: drain at exact 5000ms boundary succeeds when write already completed.
+    TlsPeer peer; ArduinoDeviceLink link(peer, entropy);
+    authenticate(peer, link);
+    link.beginDrain();
+    nowMs += 5000;
+    link.loop();
+    assert(link.drainComplete() && !link.drainFailed());
+  }
+  {
+    // Pass 2: empty/invalid-UTF-8 errorCode falls back cleanly instead of failing encode.
+    TlsPeer peer; ArduinoDeviceLink link(peer, entropy);
+    authenticate(peer, link);
+    FlovaLinkCommandResult res = {};
+    res.messageId = 10;
+    res.commandId.present = true;
+    res.commandId.bytes[0] = 1;
+    res.datastreamId = 0;
+    strcpy(res.unresolvedKey, "missing");
+    res.status = FlovaLinkResultStatus::Rejected;
+    res.errorCode[0] = 0;
+    peer.frames.clear();
+    assert(link.publishCommandResult(res));
+    assert(!peer.frames.empty());
   }
 }

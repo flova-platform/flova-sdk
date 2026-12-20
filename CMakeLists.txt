@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.10)
-project(flova_sdk_core LANGUAGES C CXX)
+project(flova_sdk_core VERSION 2.0.0 LANGUAGES C CXX)
 include(GNUInstallDirs)
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -10,10 +10,10 @@ include(CTest)
 add_library(flova-core INTERFACE)
 set_target_properties(flova-core PROPERTIES EXPORT_NAME Core)
 target_include_directories(flova-core INTERFACE
-  $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/packages/flova-embedded-sdk/include>
+  $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/packages/flova-embedded-sdk/include>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_compile_options(flova-core INTERFACE
-  -Wall -Wextra -fno-exceptions -fno-rtti)
+  $<BUILD_INTERFACE:-Wall -Wextra -fno-exceptions -fno-rtti>)
 target_compile_definitions(flova-core INTERFACE
   FLOVA_DATASTREAM_CAPACITY=64 FLOVA_PARAMETER_CAPACITY=8
   FLOVA_COMMAND_DEDUP_CAPACITY=16

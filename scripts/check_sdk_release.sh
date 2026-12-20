@@ -3,9 +3,9 @@ set -eu
 
 repo_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 work_dir=${1:?usage: scripts/check_sdk_release.sh WORK_DIRECTORY}
-sdk_dir="$work_dir/FlovaSDK"
-
 mkdir -p "$work_dir"
+work_dir=$(CDPATH= cd -- "$work_dir" && pwd)
+sdk_dir="$work_dir/FlovaSDK"
 scripts="$repo_dir/scripts"
 
 "$scripts/export_sdk_release.sh" "$sdk_dir"

@@ -91,6 +91,10 @@ static void verifySetupOwnership() {
   assert(client.ends == 4 && recovery.state() == FlovaWifiRecovery::State::Idle);
   flova::WifiRuntimeData saved = {};
   assert(storage.read("wifi", &saved, sizeof(saved)) && !strcmp(saved.ssid, "next"));
+  recovery.requestRestart(0);
+  assert(!recovery.restartDue(0));
+  assert(!recovery.restartDue(999));
+  assert(recovery.restartDue(1000));
 }
 int main() {
   verifySetupOwnership();

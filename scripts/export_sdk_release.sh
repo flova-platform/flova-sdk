@@ -12,11 +12,11 @@ fi
 mkdir -p "$output_dir/src/adapters" \
   "$output_dir/examples/Basic" \
   "$output_dir/extras/platformio/esp32/src" \
-  "$output_dir/extras/platformio/esp8266/src" "$output_dir/scripts"
+  "$output_dir/extras/platformio/esp8266/src"
 
 release_dir="$repo_dir/packages/flova-sdk-release"
 properties_version=$(sed -n 's/^version=//p' "$release_dir/library.properties")
-manifest_version=$(sed -n 's/^[[:space:]]*"version": "\([^"]*\)",/\1/p' "$release_dir/library.json")
+manifest_version=$(sed -n 's/^[[:space:]]*"version": "\([^"]*\)",/\1/p' "$release_dir/library.json" | head -n 1)
 if [ -z "$properties_version" ] || [ "$properties_version" != "$manifest_version" ]; then
   echo "release manifest versions do not match" >&2
   exit 1
@@ -25,7 +25,7 @@ fi
 cp "$release_dir/library.properties" "$release_dir/library.json" "$output_dir/"
 printf '%s\n' '# FlovaSDK' '' '[Documentation](https://docs.flova-cloud.xyz/)' > "$output_dir/README.md"
 cp "$release_dir/src/FlovaSDK.h" "$output_dir/src/"
-cp -R "$release_dir/examples/." "$output_dir/examples/"
+cp "$release_dir/examples/Basic/Basic.ino" "$output_dir/examples/Basic/"
 cp "$release_dir/extras/platformio/esp32/platformio.ini" "$output_dir/extras/platformio/esp32/"
 cp "$release_dir/extras/platformio/esp32/src/main.cpp" "$output_dir/extras/platformio/esp32/src/"
 cp "$release_dir/extras/platformio/esp8266/platformio.ini" "$output_dir/extras/platformio/esp8266/"

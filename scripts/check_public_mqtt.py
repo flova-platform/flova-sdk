@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -47,10 +48,16 @@ def exercise(node_red=None):
             command = [node_red, "-u", work, "flows.json"]
         peer = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
         peer.tls_set_context(ctx)
+        subscribed = threading.Event()
+        peer.on_subscribe = lambda c, u, mid, reasons, props: subscribed.set()
         peer.on_message = lambda c, u, msg: messages.put((msg.topic, msg.payload))
         peer.connect(HOST, port)
         peer.loop_start()
         peer.subscribe(f"flova/1/{device}/+/#", 1)
+        if not subscribed.wait(10):
+            peer.disconnect()
+            peer.loop_stop()
+            raise TimeoutError("MQTT subscribe ACK not received within 10 seconds")
         process = subprocess.Popen(command, env=env, cwd=work)
         try:
 
@@ -131,7 +138,8 @@ def exercise(node_red=None):
                 print("Passed Mosquitto CLI")
             print("Passed", "Node-RED" if node_red else "Python")
         finally:
-            process.kill()
+            if process.poll() is None:
+                process.kill()
             process.wait()
             peer.disconnect()
             peer.loop_stop()

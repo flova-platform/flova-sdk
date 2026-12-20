@@ -1,14 +1,11 @@
 #define FLOVA_ENABLE_SOFTAP 1
 #include <Adafruit_ST7789.h>
 #include <Arduino.h>
-#include <ESP8266WiFi.h>
 #include <FlovaSDK.h>
 #include <SPI.h>
 
 
 namespace {
-
-// Application-owned Wi-Fi for the temporary bench device.
 
   // Seven-pin ST7789 wiring with CS handled internally by the panel:
 // TFT SCL=D5, SDA=D7, RES=D2, DC=D1, BLK=3V3. Leave D0 unconnected.
@@ -30,8 +27,6 @@ const uint32_t SENSOR_INTERVAL_MS = 250;
 const uint32_t CHART_SAMPLE_INTERVAL_MS = 1000;
 const uint32_t DISPLAY_INTERVAL_MS = 500;
 const uint32_t REPORT_INTERVAL_MS = 10000;
-const uint32_t MIN_REPORT_INTERVAL_MS = 1000;
-const uint32_t MAX_REPORT_INTERVAL_MS = 60000;
 
 Adafruit_ST7789 display(TFT_CS, TFT_DC, TFT_RST);
 FlovaEsp8266 client;
@@ -75,13 +70,6 @@ int32_t boundedCalibration(const flova::Setting<int64_t>& setting,
 float boundedThreshold() {
   if (!dryThreshold.valid() || !dryThreshold.hasValue()) return 35.0f;
   return constrain(dryThreshold.value(), 0.0f, 100.0f);
-}
-
-uint32_t boundedReportInterval() {
-  // The production template has no interval parameter yet. Keep reporting
-  // frequent enough for a useful screen without adding another parameter.
-  return constrain(REPORT_INTERVAL_MS, MIN_REPORT_INTERVAL_MS,
-                   MAX_REPORT_INTERVAL_MS);
 }
 
 uint16_t readMoistureRaw() {
@@ -135,9 +123,7 @@ void recordMoistureHistory() {
 
 uint16_t connectionColor() {
   if (client.connected()) return ST77XX_GREEN;
-  const wl_status_t status = WiFi.status();
-  if (status == WL_CONNECTED || status == WL_IDLE_STATUS)
-    return ST77XX_ORANGE;
+  if (client.networkConnected()) return ST77XX_ORANGE;
   return ST77XX_RED;
 }
 
@@ -247,10 +233,8 @@ void drawDisplay() {
 }
 
 
-void serviceNetwork(uint32_t) { client.run(); }
-
 void reportMoisture(uint32_t now) {
-  if (!client.connected() || now - lastReportMs < boundedReportInterval())
+  if (!client.connected() || now - lastReportMs < REPORT_INTERVAL_MS)
     return;
   lastReportMs = now;
   FLOVA_REPORT(moisture, static_cast<double>(latest.percent),
@@ -304,8 +288,7 @@ void loop() {
     drawDisplay();
   }
 
-  serviceNetwork(now);
+  client.run();
   reportMoisture(now);
   yield();
-  delay(10);
 }

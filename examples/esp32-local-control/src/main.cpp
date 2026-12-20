@@ -19,7 +19,7 @@ void setup() {
 
 void loop() {
   device.run();
-  if (device.runtimeReady() && !FLOVA_HAS_VALUE(led))
+  if (device.ready() && !FLOVA_HAS_VALUE(led))
     FLOVA_REPORT(led, digitalRead(kLedPin) == HIGH);
   yield();
 }

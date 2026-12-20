@@ -1,7 +1,6 @@
 #define FLOVA_ENABLE_SOFTAP 1
 #include <Arduino.h>
 #include <FlovaSDK.h>
-#include <WiFi.h>
 
 
 namespace {
@@ -17,13 +16,9 @@ const uint8_t SENSOR_SAMPLES = 8;
 const uint32_t SENSOR_INTERVAL_MS = 250;
 const uint32_t LOG_INTERVAL_MS = 1000;
 const uint32_t REPORT_INTERVAL_MS = 10000;
-const uint32_t MIN_REPORT_INTERVAL_MS = 1000;
-const uint32_t MAX_REPORT_INTERVAL_MS = 60000;
-const uint32_t NTP_VALID_EPOCH = 1700000000;
 
 FlovaEsp32 client;
 
-auto dryThreshold = FLOVA_SETTING(client, double, "dry_threshold", 35.0);
 auto dryCalibration = FLOVA_SETTING(client, int64_t, "dry_adc", 3000);
 auto wetCalibration = FLOVA_SETTING(client, int64_t, "wet_adc", 1200);
 auto moisture = FLOVA_DATASTREAM(client, double, "MOISTURE");
@@ -39,16 +34,6 @@ int32_t boundedCalibration(const flova::Setting<int64_t>& setting,
                            int32_t fallback) {
   if (!setting.valid() || !setting.hasValue()) return fallback;
   return static_cast<int32_t>(constrain(setting.value(), 0LL, 4095LL));
-}
-
-float boundedThreshold() {
-  if (!dryThreshold.valid() || !dryThreshold.hasValue()) return 35.0f;
-  return constrain(dryThreshold.value(), 0.0f, 100.0f);
-}
-
-uint32_t boundedReportInterval() {
-  return constrain(REPORT_INTERVAL_MS, MIN_REPORT_INTERVAL_MS,
-                   MAX_REPORT_INTERVAL_MS);
 }
 
 uint16_t readMoistureRaw() {
@@ -82,7 +67,7 @@ void sampleMoisture() {
 
 
 void reportMoisture(uint32_t now) {
-  if (!client.connected() || now - lastReportMs < boundedReportInterval())
+  if (!client.connected() || now - lastReportMs < REPORT_INTERVAL_MS)
     return;
   lastReportMs = now;
   const flova::WriteResult result =
@@ -124,7 +109,7 @@ void loop() {
     lastLogMs = now;
     Serial.printf("[moisture] raw=%u percent=%.1f wifi=%s ntp=%s link=%s state=%d\n",
                   latestRaw, latestPercent,
-                  WiFi.status() == WL_CONNECTED ? "connected" : "offline",
+                  client.networkConnected() ? "connected" : "offline",
                   client.tlsReady() ? "ready" : "waiting",
                   client.connected() ? "connected" : "offline", static_cast<int>(client.lifecycle()));
   }
@@ -132,5 +117,4 @@ void loop() {
   client.run();
   reportMoisture(now);
   yield();
-  delay(10);
 }

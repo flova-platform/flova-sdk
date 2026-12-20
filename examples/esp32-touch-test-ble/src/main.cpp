@@ -14,12 +14,6 @@ auto touch = FLOVA_DATASTREAM(device, bool, "TOUCH_SENSOR");
 bool touchState = false;
 bool lastRawTouch = false;
 uint32_t rawTouchChangedAt = 0;
-uint32_t restartRequestedAt = 0;
-
-void scheduleRestart(void*, FlovaRestartReason) {
-  const uint32_t now = millis();
-  restartRequestedAt = now ? now : 1;
-}
 
 void writeLed(bool enabled) { digitalWrite(LED_PIN, enabled ? HIGH : LOW); }
 
@@ -46,18 +40,12 @@ void setup() {
   pinMode(TOUCH_PIN, INPUT);
   pinMode(LED_PIN, OUTPUT);
   device.enableOta(true);
-  device.setOtaProfile(FlovaOtaStrategy::Ab, "esp32-ab-4m-v1", true);
-  device.setRestartHandler(scheduleRestart);
   FLOVA_ON_WRITE(led, writeLed);
   if (!device.begin()) Serial.println("[flova] BLE startup failed");
 }
 
 void loop() {
   device.run();
-  if (restartRequestedAt && millis() - restartRequestedAt >= 1000UL) {
-    restartRequestedAt = 0;
-    ESP.restart();
-  }
   pollTouch();
   yield();
 }

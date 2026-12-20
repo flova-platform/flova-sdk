@@ -168,6 +168,13 @@
     "frame_hex": "3103001c0047010204076472795f61646301c60a4704077765745f61646301d80447"
   },
   {
+    "name": "settings_negative",
+    "message_type": 49,
+    "message_id": 71,
+    "payload_hex": "010104066f6666736574015347",
+    "frame_hex": "3103000d0047010104066f6666736574015347"
+  },
+  {
     "name": "settings_applied",
     "message_type": 50,
     "message_id": 71,
@@ -191,9 +198,9 @@
   {
     "name": "lifecycle_report",
     "message_type": 25,
-    "message_id": 28,
+    "message_id": 29,
     "payload_hex": "07959aef3a012a00000700",
-    "frame_hex": "1903000b001c07959aef3a012a00000700"
+    "frame_hex": "1903000b001d07959aef3a012a00000700"
   },
   {
     "name": "lifecycle_report_bounds",
@@ -205,15 +212,15 @@
   {
     "name": "log_event",
     "message_type": 26,
-    "message_id": 30,
+    "message_id": 31,
     "payload_hex": "04959aef3a021074656d70657261747572655f686967680c41626f766520383020c2b043",
-    "frame_hex": "1a030024001e04959aef3a021074656d70657261747572655f686967680c41626f766520383020c2b043"
+    "frame_hex": "1a030024001f04959aef3a021074656d70657261747572655f686967680c41626f766520383020c2b043"
   },
   {
     "name": "log_event_bounds",
     "message_type": 26,
-    "message_id": 31,
+    "message_id": 32,
     "payload_hex": "04ffffffffffffffffff01ffffffff0f20616161616161616161616161616161616161616161616161616161616161616160c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9",
-    "frame_hex": "1a030092001f04ffffffffffffffffff01ffffffff0f20616161616161616161616161616161616161616161616161616161616161616160c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9"
+    "frame_hex": "1a030092002004ffffffffffffffffff01ffffffff0f20616161616161616161616161616161616161616161616161616161616161616160c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9"
   }
 ]

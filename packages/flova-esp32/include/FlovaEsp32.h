@@ -4,6 +4,7 @@
 
 #include <FlovaEsp32BuildProfile.h>
 #include <FlovaArduino.h>
+#include <FlovaFacadeMacros.h>
 #include <FlovaDatastreamHelpers.h>
 #include <FlovaTlsRoots.h>
 #include <FlovaEsp32Platform.h>
@@ -21,9 +22,6 @@ class FlovaEsp32Entropy : public FlovaEntropySource {
   uint8_t byte() override { return static_cast<uint8_t>(esp_random()); }
 };
 
-class FlovaEsp32;
-class FlovaEsp32WithLink;
-
 namespace flova {
 namespace detail {
 
@@ -38,9 +36,9 @@ class FlovaEsp32OwnedLink {
   ArduinoFlovaLink link_;
 };
 
-template <typename Facade, typename Transport>
+template <typename Transport>
 class ManagedEsp32 {
- protected:
+ public:
   template <typename... Args>
   explicit ManagedEsp32(const char* setupPassword, Args&... args)
       : transport_(entropy_, args...),
@@ -49,16 +47,17 @@ class ManagedEsp32 {
 #endif
         network_(storage_), identity_("custom_arduino_esp32"),
         client_(transport_.link(), provisioning_, network_, tlsClock_, identity_,
-                storage_, clock_, logger_, entropy_, hardware_), recovery_(storage_, network_) {
+                storage_, clock_, logger_, entropy_, hardware_)
+#if FLOVA_ENABLE_SOFTAP
+        , recovery_(storage_, network_)
+#endif
+  {
     (void)setupPassword;
     client_.setRestartHandler(scheduleManagedRestart, this);
   }
 
  public:
   bool begin() { return client_.begin(FLOVA_ENABLE_SOFTAP != 0); }
-  bool logEvent(const char* code, const char* message = "") {
-    return client_.logEvent(code, message);
-  }
   void run() {
     client_.run();
     client_.recoverManaged(network_);
@@ -69,71 +68,35 @@ class ManagedEsp32 {
   }
   bool startWifiSetup() { return FLOVA_ENABLE_SOFTAP && client_.beginNetworkSetup(); }
   bool cancelWifiSetup() {
+#if FLOVA_ENABLE_SOFTAP
     if (!client_.networkSetupActive()) return false;
     if (recovery_.state() == FlovaWifiRecovery::State::Idle) {
       client_.endNetworkSetup(); return true;
     }
     return recovery_.cancel();
+#else
+    return false;
+#endif
   }
   bool wifiSetupActive() const { return client_.networkSetupActive(); }
   const char* wifiSetupError() const {
     return recovery_.error()[0] ? recovery_.error() : client_.lastError();
   }
-  bool connected() const { return client_.connected(); }
   using State = FlovaClient::State;
-  State state() const { return client_.state(); }
-  void onConnected(void (*fn)()) { client_.onConnected(fn); }
-  void onDisconnected(void (*fn)()) { client_.onDisconnected(fn); }
-  void onStateChange(void (*fn)(State)) { client_.onStateChange(fn); }
-  void onError(void (*fn)(const char*)) { client_.onError(fn); }
-  template <typename T>
-  flova::Datastream<T> stream(const char* key) { return client_.stream<T>(key); }
-
+  FLOVA_CLIENT_FACADE_COMMON_METHODS(client_)
+  void setOtaProfile(FlovaOtaStrategy strategy, const char* bootLayoutVersion) {
+    client_.setOtaProfile(strategy, bootLayoutVersion, false);
+  }
   FlovaProvisioningResponse provision(const flova::ProvisioningHandoff& input) {
     return client_.provision(input);
   }
-
   bool startProvisioning() { return client_.startProvisioning(); }
-  bool provisioning() const { return client_.provisioning(); }
-  FlovaLifecycle lifecycle() const { return client_.lifecycle(); }
-  bool networkConnected() const { return client_.networkConnected(); }
-  bool tlsReady() const { return client_.tlsReady(); }
-  bool runtimeReady() const { return client_.runtimeReady(); }
-  bool ready() const { return client_.ready(); }
-  FlovaPowerDownStatus prepareForPowerDown() {
-    return client_.prepareForPowerDown();
-  }
-  const char* lastError() const { return client_.lastError(); }
-  const flova::Diagnostics& diagnostics() const { return client_.diagnostics(); }
-  flova::Device& device() { return client_.device(); }
-  void status(FlovaStatusSnapshot& output) const { client_.status(output); }
-  void setStatusListener(FlovaStatusListener listener,
-                         void* context = nullptr) {
-    client_.setStatusListener(listener, context);
-  }
-  bool setFirmwareTarget(const char* target) { return client_.setFirmwareTarget(target); }
-  void enableOta(bool enabled = true) { client_.setOtaEnabled(enabled); }
-  void setOtaProfile(FlovaOtaStrategy strategy, const char* bootLayoutVersion,
-                     bool rollbackCapable = false) {
-    client_.setOtaProfile(strategy, bootLayoutVersion, rollbackCapable);
-  }
   void setRestartHandler(FlovaRestartHandler handler, void* context = nullptr) {
-    client_.setRestartHandler(handler, context);
+    client_.setRestartHandler(handler ? handler : scheduleManagedRestart,
+                              handler ? context : this);
   }
-  bool restartRequired() const { return client_.restartRequired(); }
-  FlovaRestartReason restartReason() const { return client_.restartReason(); }
   bool factoryReset() { return client_.factoryReset(); }
 
-  template <typename T>
-  flova::Datastream<T> datastream(const char* key) {
-    return client_.datastream<T>(key);
-  }
-  template <typename T>
-  flova::Setting<T> setting(const char* key, const T& defaultValue) {
-    return client_.setting<T>(key, defaultValue);
-  }
-
- protected:
   const uint8_t* managedDeviceUuid() const { return transport_.deviceUuid(); }
 
  private:
@@ -155,23 +118,58 @@ class ManagedEsp32 {
   ArduinoFlovaUtcBootstrap<WiFiUDP> tlsClock_;
   FlovaEsp32Identity identity_;
   FlovaClient client_;
+#if FLOVA_ENABLE_SOFTAP
   FlovaEsp32WifiRecovery recovery_;
+#else
+  FlovaEsp32RestartTimer recovery_;
+#endif
 };
 
 }  // namespace detail
 }  // namespace flova
 
-class FlovaEsp32 final
-    : public flova::detail::ManagedEsp32<FlovaEsp32, flova::detail::FlovaEsp32OwnedLink> {
+class FlovaEsp32 final {
  public:
-  explicit FlovaEsp32(const char* setupPassword = FLOVA_SETUP_PASSWORD)
-      : ManagedEsp32(setupPassword) {}
-  const uint8_t* deviceUuid() const { return managedDeviceUuid(); }
+  using State = FlovaClient::State;
+  explicit FlovaEsp32(const char* setupPassword = FLOVA_SETUP_PASSWORD) : managed_(setupPassword) {}
+  bool begin() { return managed_.begin(); }
+  void run() { managed_.run(); }
+  bool startWifiSetup() { return managed_.startWifiSetup(); }
+  bool cancelWifiSetup() { return managed_.cancelWifiSetup(); }
+  bool wifiSetupActive() const { return managed_.wifiSetupActive(); }
+  const char* wifiSetupError() const { return managed_.wifiSetupError(); }
+  FLOVA_CLIENT_FACADE_COMMON_METHODS(managed_)
+  void setOtaProfile(FlovaOtaStrategy strategy, const char* bootLayoutVersion) {
+    managed_.setOtaProfile(strategy, bootLayoutVersion, false);
+  }
+  FlovaProvisioningResponse provision(const flova::ProvisioningHandoff& input) { return managed_.provision(input); }
+  bool startProvisioning() { return managed_.startProvisioning(); }
+  void setRestartHandler(FlovaRestartHandler handler, void* context = nullptr) { managed_.setRestartHandler(handler, context); }
+  bool factoryReset() { return managed_.factoryReset(); }
+  const uint8_t* deviceUuid() const { return managed_.managedDeviceUuid(); }
+ private:
+  flova::detail::ManagedEsp32<flova::detail::FlovaEsp32OwnedLink> managed_;
 };
 
-class FlovaEsp32WithLink final
-    : public flova::detail::ManagedEsp32<FlovaEsp32WithLink, flova::detail::BorrowedManagedLink> {
+class FlovaEsp32WithLink final {
  public:
+  using State = FlovaClient::State;
   explicit FlovaEsp32WithLink(FlovaClientLink& link, const char* setupPassword = FLOVA_SETUP_PASSWORD)
-      : ManagedEsp32(setupPassword, link) {}
+      : managed_(setupPassword, link) {}
+  bool begin() { return managed_.begin(); }
+  void run() { managed_.run(); }
+  bool startWifiSetup() { return managed_.startWifiSetup(); }
+  bool cancelWifiSetup() { return managed_.cancelWifiSetup(); }
+  bool wifiSetupActive() const { return managed_.wifiSetupActive(); }
+  const char* wifiSetupError() const { return managed_.wifiSetupError(); }
+  FLOVA_CLIENT_FACADE_COMMON_METHODS(managed_)
+  void setOtaProfile(FlovaOtaStrategy strategy, const char* bootLayoutVersion) {
+    managed_.setOtaProfile(strategy, bootLayoutVersion, false);
+  }
+  FlovaProvisioningResponse provision(const flova::ProvisioningHandoff& input) { return managed_.provision(input); }
+  bool startProvisioning() { return managed_.startProvisioning(); }
+  void setRestartHandler(FlovaRestartHandler handler, void* context = nullptr) { managed_.setRestartHandler(handler, context); }
+  bool factoryReset() { return managed_.factoryReset(); }
+ private:
+  flova::detail::ManagedEsp32<flova::detail::BorrowedManagedLink> managed_;
 };

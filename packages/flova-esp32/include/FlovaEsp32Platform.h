@@ -16,11 +16,22 @@
 #include <esp_ota_ops.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <errno.h>
 #include <mbedtls/sha256.h>
+#include <mbedtls/version.h>
 
 #include <FlovaArduinoPlatform.h>
+#include <FlovaLinkParsing.h>
 #include <FlovaOtaTimeout.h>
 #include <FlovaTlsRoots.h>
+
+namespace flova {
+namespace esp32 {
+namespace detail {
+void ensureOtaRollbackSupport();
+}  // namespace detail
+}  // namespace esp32
+}  // namespace flova
 
 #ifndef FLOVA_HTTPS_TIMEOUT_MS
 #define FLOVA_HTTPS_TIMEOUT_MS 15000
@@ -30,13 +41,16 @@
 // capability. The Arduino package only sees the bounded Client/platform seam.
 class FlovaEsp32Platform final : public FlovaArduinoPlatform {
  public:
+  FlovaEsp32Platform() { flova::esp32::detail::ensureOtaRollbackSupport(); }
   ~FlovaEsp32Platform() override {
     stopping_.store(true);
     closeLink();
     // The worker finishes TLS using its own deadlines. Never destroy its
     // client or storage from another task.
     while (linkTask_ && !exited_.load()) delay(1);
+#if FLOVA_ENABLE_OTA
     while (otaStatus_.load() == OtaTaskStatus::Running) delay(1);
+#endif
   }
 
   bool connected() override {
@@ -52,6 +66,24 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
     rxConsumed_.store(tail + 1);
     return value;
   }
+  int read(uint8_t* dst, size_t maxLen) override {
+    if (!connected() || !dst || !maxLen) return 0;
+    const uint32_t tail = rxConsumed_.load();
+    const uint32_t avail = rxProduced_.load() - tail;
+    if (!avail) return 0;
+    size_t count = avail;
+    if (count > maxLen) count = maxLen;
+    const size_t offset = tail % sizeof(rx_);
+    const size_t first = sizeof(rx_) - offset;
+    if (count <= first) {
+      memcpy(dst, rx_ + offset, count);
+    } else {
+      memcpy(dst, rx_ + offset, first);
+      memcpy(dst + first, rx_, count - first);
+    }
+    rxConsumed_.store(tail + static_cast<uint32_t>(count));
+    return static_cast<int>(count);
+  }
   bool linkClosed() const override {
     const LinkOpenStatus state = linkOpenStatus_.load();
     return state == LinkOpenStatus::Idle || state == LinkOpenStatus::Failed;
@@ -59,7 +91,11 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
 
   bool startLink(const char* host, uint16_t port) override {
     if (!host || !host[0] || strlen(host) >= sizeof(linkHost_) || !port ||
-        !linkClosed() || otaStatus_.load() != OtaTaskStatus::Idle || stopping_.load()) return false;
+        !linkClosed() ||
+#if FLOVA_ENABLE_OTA
+        otaStatus_.load() != OtaTaskStatus::Idle ||
+#endif
+        stopping_.load()) return false;
     memcpy(linkHost_, host, strlen(host) + 1);
     linkPort_ = port;
     rxProduced_.store(0);
@@ -87,6 +123,7 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
   void closeLink() override {
     generation_.fetch_add(1);
     linkCancel_.store(true);
+    openFailure_.store(OpenFailure::Unknown);
   }
   bool resourceRecoveryRequired() const override { return openFailure_.load() == OpenFailure::Memory; }
   const char* linkError() const override {
@@ -184,12 +221,17 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
     WiFiClientSecure client;
     client.setHandshakeTimeout(10);
     client.setCACert(FLOVA_TLS_ROOT_CERTS);
-    client.setTimeout(FLOVA_HTTPS_TIMEOUT_MS / 1000UL);
+    client.setTimeout((FLOVA_HTTPS_TIMEOUT_MS + 999UL) / 1000UL);
     if (!http.begin(client, offer.url))
       return flova::OtaInstallResult::DownloadFailed;
     http.setTimeout(FLOVA_HTTPS_TIMEOUT_MS);
     const int status = http.GET();
     if (status != HTTP_CODE_OK || static_cast<uint32_t>(http.getSize()) != offer.sizeBytes) {
+      http.end();
+      return flova::OtaInstallResult::DownloadFailed;
+    }
+    WiFiClient* stream = http.getStreamPtr();
+    if (!stream) {
       http.end();
       return flova::OtaInstallResult::DownloadFailed;
     }
@@ -200,43 +242,51 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
 
     mbedtls_sha256_context hash;
     mbedtls_sha256_init(&hash);
+#if MBEDTLS_VERSION_MAJOR >= 3
+    if (mbedtls_sha256_starts(&hash, 0) != 0) {
+#else
     if (mbedtls_sha256_starts_ret(&hash, 0) != 0) {
+#endif
       mbedtls_sha256_free(&hash);
       abortUpdate();
       http.end();
       return flova::OtaInstallResult::HashMismatch;
     }
 
-    WiFiClient* stream = http.getStreamPtr();
     uint32_t written = 0;
     uint32_t lastProgressAt = millis();
-    while (http.connected() && written < offer.sizeBytes) {
+    while ((http.connected() || stream->available() > 0) && written < offer.sizeBytes) {
       if (flovaOtaTimedOut(millis(), startedAt, lastProgressAt, FLOVA_HTTPS_TIMEOUT_MS)) {
         abortUpdate();
         http.end();
         mbedtls_sha256_free(&hash);
         return flova::OtaInstallResult::DownloadFailed;
       }
-      const size_t available = stream->available();
-      if (!available) {
-        if (millis() - lastProgressAt >= FLOVA_HTTPS_TIMEOUT_MS) {
-          abortUpdate();
-          http.end();
-          mbedtls_sha256_free(&hash);
-          return flova::OtaInstallResult::DownloadFailed;
-        }
+      const int avail = stream->available();
+      if (avail <= 0) {
         delay(1);
         continue;
       }
+      const size_t available = static_cast<size_t>(avail);
       const size_t remaining = offer.sizeBytes - written;
-      const size_t count = stream->readBytes(tx_, min(remaining, min(available, size_t(512))));
-      if (!count || Update.write(tx_, count) != count) {
+      const size_t count = stream->readBytes(tx_, min(remaining, min(available, sizeof(tx_))));
+      if (!count) {
+        abortUpdate();
+        http.end();
+        mbedtls_sha256_free(&hash);
+        return flova::OtaInstallResult::DownloadFailed;
+      }
+      if (Update.write(tx_, count) != count) {
         abortUpdate();
         http.end();
         mbedtls_sha256_free(&hash);
         return flova::OtaInstallResult::FlashFailed;
       }
+#if MBEDTLS_VERSION_MAJOR >= 3
+      if (mbedtls_sha256_update(&hash, tx_, count) != 0) {
+#else
       if (mbedtls_sha256_update_ret(&hash, tx_, count) != 0) {
+#endif
         abortUpdate();
         http.end();
         mbedtls_sha256_free(&hash);
@@ -248,9 +298,17 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
     http.end();
 
     uint8_t digest[32] = {};
+#if MBEDTLS_VERSION_MAJOR >= 3
+    const bool hashed = mbedtls_sha256_finish(&hash, digest) == 0;
+#else
     const bool hashed = mbedtls_sha256_finish_ret(&hash, digest) == 0;
+#endif
     mbedtls_sha256_free(&hash);
-    if (!hashed || written != offer.sizeBytes || !hashMatches(digest, sizeof(digest), offer.sha256)) {
+    if (written != offer.sizeBytes) {
+      abortUpdate();
+      return flova::OtaInstallResult::DownloadFailed;
+    }
+    if (!hashed || !flova::sha256HexMatches(digest, sizeof(digest), offer.sha256)) {
       abortUpdate();
       return flova::OtaInstallResult::HashMismatch;
     }
@@ -314,7 +372,9 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
         // The connect overload below sets the 5000 ms timeout before opening
         // TLS. Calling setTimeout() here would apply socket options to the
         // uninitialized TLS descriptor on this Arduino ESP32 core.
+#if FLOVA_LOGGING_ENABLED && FLOVA_LOG_LEVEL >= FLOVA_LOG_LEVEL_WARN
         const uint32_t started = millis();
+#endif
         errno = 0;
         bool ok = !self->linkCancel_.load() &&
                   client.connect(self->linkHost_, self->linkPort_, 5000);
@@ -323,18 +383,15 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
         if (!ok && !self->linkCancel_.load() &&
             generation == self->generation_.load()) {
           const int socketError = errno;
-          char detail[96] = {};
-          const int native = client.lastError(detail, sizeof(detail));
-          // The hostname overload can return before updating lastError on DNS
-          // failure. Recheck only on failure, here on the worker thread.
+          const int native = client.lastError(nullptr, 0);
           IPAddress address;
           OpenFailure failure = OpenFailure::Unknown;
-          if (!WiFi.hostByName(self->linkHost_, address)) failure = OpenFailure::Dns;
-          else if (native == MBEDTLS_ERR_SSL_ALLOC_FAILED || native == MBEDTLS_ERR_X509_ALLOC_FAILED)
+          if (native == MBEDTLS_ERR_SSL_ALLOC_FAILED || native == MBEDTLS_ERR_X509_ALLOC_FAILED)
             failure = OpenFailure::Memory;
+          else if (native < -1) failure = OpenFailure::Tls;
+          else if (!WiFi.hostByName(self->linkHost_, address)) failure = OpenFailure::Dns;
           else if (native == -1 && (socketError == ENETUNREACH || socketError == EHOSTUNREACH))
             failure = OpenFailure::Network;
-          else if (native < -1) failure = OpenFailure::Tls;
           self->openFailure_.store(failure);
 #if FLOVA_LOGGING_ENABLED && FLOVA_LOG_LEVEL >= FLOVA_LOG_LEVEL_WARN
           FLOVA_SERIAL_PRINTF_WARN("[flova] Link open failed generation=%lu native=%d elapsed_ms=%lu\n",
@@ -354,10 +411,12 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
             const size_t count = client.write(self->tx_ + offset, length - offset);
             if (!count) { ok = false; break; }
             offset += count;
-            if (millis() - progressAt >= 5000UL) { ok = false; break; }
             if (offset == length) {
               offset = 0;
               self->txLength_.store(0);
+            } else if (millis() - progressAt >= 5000UL) {
+              ok = false;
+              break;
             }
           }
           // Stop reading when the ring is full; TCP supplies backpressure.
@@ -386,18 +445,6 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
 
 #if FLOVA_ENABLE_OTA
   void abortUpdate() { Update.abort(); }
-
-  static bool hashMatches(const uint8_t* bytes, size_t length,
-                          const char* expected) {
-    static const char digits[] = "0123456789abcdef";
-    if (!bytes || !expected || strlen(expected) != length * 2) return false;
-    for (size_t i = 0; i < length; ++i) {
-      if (expected[i * 2] != digits[bytes[i] >> 4] ||
-          expected[i * 2 + 1] != digits[bytes[i] & 0x0f]) return false;
-    }
-    return true;
-  }
-
 #endif
   TaskHandle_t linkTask_ = nullptr;
   std::atomic<LinkOpenStatus> linkOpenStatus_{LinkOpenStatus::Idle};
@@ -405,8 +452,8 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
   std::atomic<bool> stopping_{false};
   std::atomic<bool> exited_{false};
   std::atomic<uint32_t> generation_{0};
-  std::atomic<OtaTaskStatus> otaStatus_{OtaTaskStatus::Idle};
 #if FLOVA_ENABLE_OTA
+  std::atomic<OtaTaskStatus> otaStatus_{OtaTaskStatus::Idle};
   FlovaLinkOtaOffer otaOffer_ = {};
   flova::OtaInstallResult otaResult_ = flova::OtaInstallResult::DownloadFailed;
 #endif
@@ -415,7 +462,7 @@ class FlovaEsp32Platform final : public FlovaArduinoPlatform {
   uint8_t rx_[1024] = {};
   // The Link worker publishes Idle/Failed after its last write. OTA may then
   // borrow tx_ until completion; startLink rejects that entire interval.
-  uint8_t tx_[526] = {};
+  uint8_t tx_[512] = {};
   enum class OpenFailure : uint8_t { Unknown, Dns, Network, Memory, Tls };
   std::atomic<OpenFailure> openFailure_{OpenFailure::Unknown};
   char linkHost_[128] = {};

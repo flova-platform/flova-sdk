@@ -115,6 +115,8 @@ class TestProvisioning final : public FlovaProvisioningAdapter {
     const flova::ProvisioningHandoff handoff("tls://device.test", "claim-token");
     return flova::detail::ManagedClaim::submit(storage, wifi, handoff, handler_, context_);
   }
+  bool stopAfterNetworkConnected() const override { return keepProvisioningDuringNetworkStart; }
+  bool keepProvisioningDuringNetworkStart = false;
   bool started = false;
  private:
   FlovaProvisioningHandler handler_ = nullptr;
@@ -198,16 +200,25 @@ class TestLink final : public FlovaClientLink {
     customAck = 0;
     return true;
   }
+  bool hasOtaOffer() const override { return forceOtaOffer || otaOffer.installId.present; }
   bool takeOtaOffer(FlovaLinkOtaOffer& offer) override {
-    if (!otaOffer.installId.present) return false;
+    if (!forceOtaOffer && !otaOffer.installId.present) return false;
     offer = otaOffer;
     otaOffer = {};
+    forceOtaOffer = false;
     return true;
   }
+  FlovaOtaBootState otaBootState() const override { return bootState; }
+  bool rollbackOtaBoot() override { ++otaRollbacks; return true; }
   bool publishOtaReport(const FlovaLinkOtaReport& report) override {
+    if (rejectOtaReports > 0) {
+      --rejectOtaReports;
+      return false;
+    }
     otaReports.push_back(report);
     return true;
   }
+  unsigned rejectOtaReports = 0;
   uint32_t otaMaxImageBytes() const override { return 1024; }
   flova::OtaInstallResult installOta(const FlovaLinkOtaOffer&) override {
     ++otaSyncInstalls;
@@ -220,6 +231,7 @@ class TestLink final : public FlovaClientLink {
   bool otaInstallInProgress() const override { return otaWorkerRunning; }
   bool takeOtaInstallResult(flova::OtaInstallResult& result) override {
     ++otaResultsTaken;
+    if (!otaResultAvailable) return false;
     result = otaResult;
     return true;
   }
@@ -247,6 +259,10 @@ class TestLink final : public FlovaClientLink {
   std::vector<FlovaLinkLogEvent> customReports;
   std::vector<FlovaLinkLifecycleReport> logReports;
   FlovaLinkOtaOffer otaOffer = {};
+  bool forceOtaOffer = false;
+  bool otaResultAvailable = true;
+  FlovaOtaBootState bootState = FlovaOtaBootState::Stable;
+  unsigned otaRollbacks = 0;
   std::vector<FlovaLinkOtaReport> otaReports;
   flova::OtaInstallResult otaResult = flova::OtaInstallResult::DownloadFailed;
   bool otaAsync = false;
@@ -869,6 +885,210 @@ void verifyOfflineLifecycleReplay() {
   testNow = 1;
 }
 
+void verifyLifecycleRegressions() {
+  const uint32_t savedNow = testNow;
+  // 1. beginNetworkSetup() clears stale lastError() to "".
+  {
+    TestStorage storage; seedRuntimeConfiguration(storage);
+    TestLink link; TestClock clock; TestLogger logger; TestEntropy entropy;
+    TestIdentity identity; TestNetwork network; TestTlsClock tlsClock;
+    TestProvisioning provisioning; TestHardware hardware;
+    network.online = tlsClock.clockReady = link.online = true;
+    FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
+                       clock, logger, entropy, hardware);
+    CHECK(client.begin(true));
+    for (unsigned i = 0; i < 128 && !client.runtimeReady(); ++i) client.run();
+    CHECK(client.beginNetworkSetup());
+    link.maintenanceReadyNow = true;
+    link.maintenanceFailedNow = true;
+    client.run();
+    CHECK(strcmp(client.lastError(), "network_setup_drain_failed") == 0);
+    link.maintenanceFailedNow = false;
+    CHECK(client.beginNetworkSetup());
+    CHECK(strcmp(client.lastError(), "") == 0);
+  }
+  // 2. Reboot with both valid "config" and leftover "prov_pending" discards "prov_pending".
+  {
+    TestStorage storage; seedRuntimeConfiguration(storage);
+    flova::ProvisioningHandoffImage pending = {};
+    flova::ProvisioningState handoff = {};
+    CHECK(flova::copyBounded("tls://device.test", handoff.linkUrl, true));
+    CHECK(flova::copyBounded("stale-token", handoff.token, true));
+    CHECK(flova::copyBounded("stale-secret", handoff.linkSecret, true));
+    flova::makeProvisioningImage(handoff, pending);
+    CHECK(flova::verifyProvisioningImage(pending));
+    storage.records["prov_pending"] = std::vector<uint8_t>(
+        reinterpret_cast<const uint8_t*>(&pending),
+        reinterpret_cast<const uint8_t*>(&pending) + sizeof(pending));
+    TestLink link; TestClock clock; TestLogger logger; TestEntropy entropy;
+    TestIdentity identity; TestNetwork network; TestTlsClock tlsClock;
+    TestProvisioning provisioning; TestHardware hardware;
+    network.online = tlsClock.clockReady = link.online = true;
+    FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
+                       clock, logger, entropy, hardware);
+    CHECK(client.begin(true));
+    CHECK(client.lifecycle() == FlovaLifecycle::Runtime);
+    CHECK(!client.provisioning());
+    CHECK(!storage.records.count("prov_pending"));
+  }
+  // 3. Invalid 2nd SoftAP handoff during provisioningDuringNetworkStart_ keeps pending_.
+  {
+    TestStorage storage;
+    TestLink link; TestClock clock; TestLogger logger; TestEntropy entropy;
+    TestIdentity identity; TestNetwork network; TestTlsClock tlsClock;
+    TestProvisioning provisioning; TestHardware hardware;
+    provisioning.keepProvisioningDuringNetworkStart = true;
+    FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
+                       clock, logger, entropy, hardware);
+    CHECK(client.begin(true));
+    CHECK(client.provision(flova::ProvisioningHandoff("tls://device.test", "good-token")) ==
+          FlovaProvisioningResponse::Accepted);
+    client.run(); // enters WaitingForNetwork with provisioningDuringNetworkStart_ = true
+    CHECK(client.lifecycle() == FlovaLifecycle::WaitingForNetwork);
+    CHECK(client.provisioning());
+    const auto savedPending = storage.records.at("prov_pending");
+    CHECK(client.provision(flova::ProvisioningHandoff("", "")) ==
+          FlovaProvisioningResponse::Invalid);
+    CHECK(client.provisioning());
+    CHECK(storage.records.at("prov_pending") == savedPending);
+    network.online = tlsClock.clockReady = true;
+    client.run(); // stops provisioning
+    client.run(); // starts bootstrap using original pending_
+    CHECK(client.lifecycle() == FlovaLifecycle::Bootstrapping);
+  }
+  // 4. serviceOtaBoot() in Candidate at testNow == 0 does not roll back early,
+  //    and rolls back after 120000 ms even while disconnected.
+  {
+    testNow = 0;
+    TestStorage storage; seedRuntimeConfiguration(storage);
+    TestLink link; TestClock clock; TestLogger logger; TestEntropy entropy;
+    TestIdentity identity; TestNetwork network; TestTlsClock tlsClock;
+    TestProvisioning provisioning; TestHardware hardware;
+    link.bootState = FlovaOtaBootState::Candidate;
+    network.online = tlsClock.clockReady = true;
+    link.online = false;
+    FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
+                       clock, logger, entropy, hardware);
+    CHECK(client.begin(true));
+    client.run();
+    CHECK(link.otaRollbacks == 0);
+    testNow = 119999;
+    client.run();
+    CHECK(link.otaRollbacks == 0);
+    testNow = 120000;
+    client.run();
+    CHECK(link.otaRollbacks == 1);
+  }
+  // 5. serviceOtaInstall() finishes cleanly if takeOtaInstallResult() returns false.
+  {
+    testNow = 1;
+    TestStorage storage; seedRuntimeConfiguration(storage);
+    TestLink link; TestClock clock; TestLogger logger; TestEntropy entropy;
+    TestIdentity identity; TestNetwork network; TestTlsClock tlsClock;
+    TestProvisioning provisioning; TestHardware hardware;
+    network.online = tlsClock.clockReady = link.online = true;
+    FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
+                       clock, logger, entropy, hardware);
+    client.setOtaEnabled(true);
+    CHECK(client.begin(true));
+    for (unsigned i = 0; i < 128 && !client.runtimeReady(); ++i) client.run();
+    link.otaAsync = true;
+    link.otaWorkerRunning = false;
+    link.otaResultAvailable = false;
+    link.otaOffer.installId.present = link.otaOffer.releaseId.present = true;
+    link.otaOffer.sizeBytes = 512;
+    strcpy(link.otaOffer.url, "https://example.test/firmware.bin");
+    strcpy(link.otaOffer.version, "0.0.1-test");
+    client.run();
+    link.maintenanceReadyNow = true;
+    client.run(); // enters Installing
+    client.run(); // takeOtaInstallResult returns false -> DownloadFailed
+    client.run(); // publishes pending OTA error report
+    CHECK(link.otaResultsTaken == 1);
+    CHECK(link.maintenanceEnds == 1);
+    CHECK(!storage.records.count("ota_pending"));
+    CHECK(link.otaReports.size() == 2);
+    CHECK(link.otaReports.back().status == FlovaLinkResultStatus::Error);
+    CHECK(strcmp(link.otaReports.back().errorCode, "ota_download_failed") == 0);
+  }
+  // 6. OTA offer with !offer.installId.present is ignored without reporting error.
+  {
+    TestStorage storage; seedRuntimeConfiguration(storage);
+    TestLink link; TestClock clock; TestLogger logger; TestEntropy entropy;
+    TestIdentity identity; TestNetwork network; TestTlsClock tlsClock;
+    TestProvisioning provisioning; TestHardware hardware;
+    network.online = tlsClock.clockReady = link.online = true;
+    FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
+                       clock, logger, entropy, hardware);
+    client.setOtaEnabled(true);
+    CHECK(client.begin(true));
+    for (unsigned i = 0; i < 128 && !client.runtimeReady(); ++i) client.run();
+    link.forceOtaOffer = true;
+    link.otaOffer = {};
+    link.otaOffer.installId.present = false;
+    link.otaOffer.sizeBytes = 512;
+    strcpy(link.otaOffer.url, "https://example.test/firmware.bin");
+    client.run();
+    client.run();
+    CHECK(link.otaReports.empty());
+    CHECK(link.maintenanceBegins == 0);
+    CHECK(!storage.records.count("ota_pending"));
+  }
+  // 7. Pass 2: in-place startProvisioning() from Runtime cleanly detaches/resets
+  //    Device and FlovaSettingsStore so re-provisioning succeeds.
+  {
+    TestStorage storage; seedRuntimeConfiguration(storage);
+    TestLink link; TestClock clock; TestLogger logger; TestEntropy entropy;
+    TestIdentity identity; TestNetwork network; TestTlsClock tlsClock;
+    TestProvisioning provisioning; TestHardware hardware;
+    network.online = tlsClock.clockReady = link.online = true;
+    FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
+                       clock, logger, entropy, hardware);
+    auto mode = client.setting<int64_t>("mode", 0);
+    CHECK(client.begin(true));
+    for (unsigned i = 0; i < 128 && !client.runtimeReady(); ++i) client.run();
+    CHECK(client.runtimeReady());
+    CHECK(client.startProvisioning());
+    CHECK(client.lifecycle() == FlovaLifecycle::Setup);
+    CHECK(client.provision(flova::ProvisioningHandoff("tls://device.test", "new-token")) ==
+          FlovaProvisioningResponse::Accepted);
+    client.run();
+    client.run();
+    link.identityReady = true;
+    client.run();
+    CHECK(client.lifecycle() == FlovaLifecycle::Runtime);
+    CHECK(mode.valid());
+  }
+  // 8. Pass 2: OTA offer survives transient publishOtaReport(Accepted) backpressure.
+  {
+    testNow = 1;
+    TestStorage storage; seedRuntimeConfiguration(storage);
+    TestLink link; TestClock clock; TestLogger logger; TestEntropy entropy;
+    TestIdentity identity; TestNetwork network; TestTlsClock tlsClock;
+    TestProvisioning provisioning; TestHardware hardware;
+    network.online = tlsClock.clockReady = link.online = true;
+    FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
+                       clock, logger, entropy, hardware);
+    client.setOtaEnabled(true);
+    CHECK(client.begin(true));
+    for (unsigned i = 0; i < 128 && !client.runtimeReady(); ++i) client.run();
+    link.rejectOtaReports = 1;
+    link.otaOffer.installId.present = link.otaOffer.releaseId.present = true;
+    link.otaOffer.sizeBytes = 512;
+    strcpy(link.otaOffer.url, "https://example.test/firmware.bin");
+    strcpy(link.otaOffer.version, "0.0.2-test");
+    client.run(); // enters Accepting (ota_pending kept)
+    CHECK(storage.records.count("ota_pending") == 1);
+    CHECK(link.otaReports.empty());
+    CHECK(link.maintenanceBegins == 0);
+    client.run(); // retries Accepted -> enters Draining
+    CHECK(link.otaReports.size() == 1);
+    CHECK(link.otaReports.front().status == FlovaLinkResultStatus::Accepted);
+    CHECK(link.maintenanceBegins == 1);
+  }
+  testNow = savedNow;
+}
+
 }  // namespace
 
 int main() {
@@ -953,5 +1173,6 @@ int main() {
   verifyFreshSetup();
   if (!verifyBootstrapRecovery()) return 1;
   verifyNetworkSetup();
+  verifyLifecycleRegressions();
   return 0;
 }

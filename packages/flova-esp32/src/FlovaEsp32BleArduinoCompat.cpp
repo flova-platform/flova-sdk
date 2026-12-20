@@ -23,10 +23,4 @@ void ensureBleArduinoSupport() {}
 extern "C" bool btInUse() { return true; }
 #endif
 
-// Keep a pending OTA image pending until FlovaClient has authenticated,
-// restored configuration, and completed its runtime health window.
-#if defined(CONFIG_APP_ROLLBACK_ENABLE) && CONFIG_APP_ROLLBACK_ENABLE
-extern "C" bool verifyRollbackLater() { return true; }
-#endif
-
 #endif  // ARDUINO_ARCH_ESP32

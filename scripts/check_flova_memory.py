@@ -48,7 +48,7 @@ def main():
         tool = ('toolchain-xtensa/bin/xtensa-lx106-elf-size' if esp8266 else
                 'toolchain-xtensa-esp32/bin/xtensa-esp32-elf-size')
         pio_dir = Path.home() / '.platformio'
-        pio_dir = Path(os.environ.get('PLATFORMIO_CORE_DIR', str(pio_dir)))
+        pio_dir = Path(os.environ.get('PLATFORMIO_CORE_DIR') or str(pio_dir))
         directory = ROOT / '.pio/build' / environment
         if not (directory / 'firmware.elf').is_file() or not (directory / 'firmware.bin').is_file():
             sys.exit(f'Build {environment} first: pio run -e {environment}')

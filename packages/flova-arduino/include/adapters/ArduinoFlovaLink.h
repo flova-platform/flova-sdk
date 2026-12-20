@@ -25,9 +25,9 @@ class ArduinoFlovaLink : public FlovaClientLink {
 
   bool beginBootstrap(const char* url, const char* token, const char* hardwareId,
                        const char* firmwareTarget, const char* secret) {
-    ++connectionAttempts_;
     if (!transport_.configure(url)) return false;
     if (!ensureTransport()) return false;
+    ++connectionAttempts_;
     return startSession(Attempt::Bootstrap, [&] {
       return transport_.connectBootstrap(token, hardwareId, firmwareTarget, secret);
     });
@@ -102,6 +102,7 @@ class ArduinoFlovaLink : public FlovaClientLink {
   }
 
 
+  bool hasOtaOffer() const override { return otaPending_ && pendingRecords_; }
   bool takeOtaOffer(FlovaLinkOtaOffer& offer) override {
     if (!otaPending_) return false;
     offer = pendingRecords_->otaOffer_;
@@ -213,9 +214,10 @@ class ArduinoFlovaLink : public FlovaClientLink {
       FlovaLinkTimeRequest request = {};
       request.messageId = message.messageId;
       request.monotonicMs = message.monotonic;
+      if (!transport_.publishTimeRequest(request)) return false;
       pendingTimeRequestId_ = request.messageId;
       flova::Value::copy(pendingTimeCommandId_, message.commandId);
-      return transport_.publishTimeRequest(request);
+      return true;
     }
     if (message.kind != flova::MessageKind::Acknowledgement && message.kind != flova::MessageKind::Error)
       return false;
@@ -234,23 +236,25 @@ class ArduinoFlovaLink : public FlovaClientLink {
                               ? FlovaLinkResultStatus::Rejected
                               : FlovaLinkResultStatus::Error;
     result.duplicate = result.status == FlovaLinkResultStatus::Duplicate;
-    if (!message.datastreamId)
+    if (!message.datastreamId) {
       flova::Value::copy(result.unresolvedKey, message.unresolvedKey);
-    else if (!toLinkValue(result.value, message.value)) return false;
-    strncpy(result.errorCode, message.reason, sizeof(result.errorCode) - 1);
-    result.errorCode[sizeof(result.errorCode) - 1] = 0;
+    } else if (result.status < FlovaLinkResultStatus::Error &&
+               !toLinkValue(result.value, message.value)) {
+      return false;
+    }
+    flova::Value::copy(result.errorCode, message.reason);
     return transport_.publishCommandResult(result);
   }
 
   void poll() override {
-    if (retryDelayMs_ && millis() - retryStartedAt_ >= retryDelayMs_) retryDelayMs_ = 0;
+    if (retryDelayMs_ && static_cast<uint32_t>(millis() - retryStartedAt_) >= retryDelayMs_) retryDelayMs_ = 0;
     if (maintenance_) { pollSession(); return; }
     if (!connectionAllowed_) {
       disconnect();
       return;
     }
     const bool opening = transport_.connectionInProgress();
-    const bool shortSession = online_ && (!heartbeatConfirmed_ || millis() - onlineSince_ < 30000UL);
+    const bool shortSession = online_ && (!heartbeatConfirmed_ || !sessionStable_);
     pollSession();
     if ((opening || shortSession) && !transport_.connected() && !transport_.connectionInProgress()) {
       scheduleRetry();
@@ -260,9 +264,12 @@ class ArduinoFlovaLink : public FlovaClientLink {
       // Short-lived sessions should not reset an escalating retry delay.
       if (!online_) {
         online_ = true;
+        sessionStable_ = false;
         onlineSince_ = millis();
       }
-      if (heartbeatConfirmed_ && millis() - onlineSince_ >= 30000UL) {
+      if (!sessionStable_ && static_cast<uint32_t>(millis() - onlineSince_) >= 30000UL)
+        sessionStable_ = true;
+      if (heartbeatConfirmed_ && sessionStable_) {
         retryDelayMs_ = 0;
 #if FLOVA_LOGGING_ENABLED && FLOVA_LOG_LEVEL >= FLOVA_LOG_LEVEL_DEBUG
         consecutiveFailures_ = 0;
@@ -271,7 +278,7 @@ class ArduinoFlovaLink : public FlovaClientLink {
       }
     }
     if (pendingHeartbeatId_ &&
-        millis() - pendingHeartbeatAt_ >= kHeartbeatAckTimeoutMs) {
+        static_cast<uint32_t>(millis() - pendingHeartbeatAt_) >= kHeartbeatAckTimeoutMs) {
       transport_.failConnection("link_heartbeat_timeout");
       noteFailedAttempt();
       scheduleRetry();
@@ -304,10 +311,13 @@ class ArduinoFlovaLink : public FlovaClientLink {
 
  private:
   struct PendingRecords {
-    FlovaLinkBootstrapCommitted bootstrapCommitted_ = {};
-    FlovaLinkOtaOffer otaOffer_ = {};
+    union {
+      FlovaLinkBootstrapCommitted bootstrapCommitted_;
+      FlovaLinkOtaOffer otaOffer_;
+    };
     // Borrowed for the synchronous receiver call; keep it off the command/ACK stack.
     flova::Message inboundMessage_;
+    PendingRecords() : bootstrapCommitted_{}, inboundMessage_() {}
   };
   FlovaPhaseStorage<PendingRecords> pendingRecords_;
 
@@ -352,6 +362,7 @@ class ArduinoFlovaLink : public FlovaClientLink {
     // attempt takes ownership. Inbound callbacks borrow their workspace.
     clearPendingHeartbeat();
     online_ = false;
+    sessionStable_ = false;
     heartbeatConfirmed_ = false;
     leaveHandshake();
   }
@@ -373,6 +384,8 @@ class ArduinoFlovaLink : public FlovaClientLink {
     handshakePaused_ = false;
     if (leaveHandshake_ && !leaveHandshake_(handshakeContext_)) {
       resourceUnavailable_ = true;
+      transport_.setConnectionError("link_workspace_unavailable");
+      ++connectionFailures_;
       transport_.disconnect();
       connectionAllowed_ = false;
     }
@@ -395,13 +408,6 @@ class ArduinoFlovaLink : public FlovaClientLink {
     }
     leaveHandshake();
   }
-  bool (*enterHandshake_)(void*) = nullptr;
-  bool (*leaveHandshake_)(void*) = nullptr;
-  void* handshakeContext_ = nullptr;
-  bool handshakePaused_ = false;
-  bool maintenance_ = false;
-  uint32_t connectionAttempts_ = 0, connectionFailures_ = 0;
-  flova::RetryBackoff reconnectBackoff_;
   static uint32_t readNonce(FlovaEntropySource& entropy) {
     uint32_t value = 0;
     for (uint8_t i = 0; i < 4; ++i)
@@ -428,19 +434,12 @@ class ArduinoFlovaLink : public FlovaClientLink {
     return configured_;
   }
 
-  static int hex(char value) {
-    if (value >= '0' && value <= '9') return value - '0';
-    if (value >= 'a' && value <= 'f') return value - 'a' + 10;
-    if (value >= 'A' && value <= 'F') return value - 'A' + 10;
-    return -1;
-  }
-
   static bool parseId(const char* text, FlovaLinkId& output) {
     output = FlovaLinkId();
     if (!text || strlen(text) != 32) return false;
     for (size_t i = 0; i < sizeof(output.bytes); ++i) {
-      const int high = hex(text[i * 2]);
-      const int low = hex(text[i * 2 + 1]);
+      const int high = flova::detail::hexNibble(text[i * 2]);
+      const int low = flova::detail::hexNibble(text[i * 2 + 1]);
       if (high < 0 || low < 0) return false;
       output.bytes[i] = static_cast<uint8_t>((high << 4) | low);
     }
@@ -469,22 +468,7 @@ class ArduinoFlovaLink : public FlovaClientLink {
   }
 
   static bool fromLinkValue(flova::Value& output, const FlovaLinkValue& value) {
-    switch (value.kind) {
-      case FlovaLinkValueKind::Bool: output = flova::Value::from(value.data.boolean); return true;
-      case FlovaLinkValueKind::Int64: output = flova::Value::from(value.data.integer); return true;
-      case FlovaLinkValueKind::Float32: output = flova::Value::from(value.data.float32); return true;
-      case FlovaLinkValueKind::Float64: output = flova::Value::from(value.data.float64); return true;
-      case FlovaLinkValueKind::Text: {
-        output = flova::Value::from(flova::Text(value.data.text.bytes, value.data.text.length));
-        // Deliver allocation failure to Device::apply for a negative reply.
-        return true;
-      }
-    }
-    return false;
-  }
-
-  static flova::Origin origin(bool userCommand) {
-    return userCommand ? flova::Origin::UserCommand : flova::Origin::CloudAutomation;
+    return flova::detail::fromLinkValue(output, value);
   }
 
   static void idText(char* output, size_t capacity, const FlovaLinkId& id) {
@@ -503,6 +487,7 @@ class ArduinoFlovaLink : public FlovaClientLink {
   }
 
   void accept(const FlovaLinkInboundMessage& inbound) {
+    if (!pendingRecords_) return;
     if (inbound.type == FlovaLinkMessageType::BootstrapCommitted) {
       pendingRecords_->bootstrapCommitted_ = inbound.body.bootstrapCommitted;
       bootstrapCommittedPending_ = true;
@@ -520,10 +505,11 @@ class ArduinoFlovaLink : public FlovaClientLink {
       lifecyclePendingId_ = 0;
       return;
     }
-    if (logEventPendingId_ && inbound.messageId == logEventPendingId_ &&
+    if (logEventPendingId_ &&
         (inbound.type == FlovaLinkMessageType::Acknowledgement ||
          inbound.type == FlovaLinkMessageType::Rejection ||
-         inbound.type == FlovaLinkMessageType::FlowControl)) {
+         inbound.type == FlovaLinkMessageType::FlowControl) &&
+        inbound.body.acknowledgement.acknowledgedMessageId == logEventPendingId_) {
       // Log backpressure must not pause telemetry; the log slot retries in 5 s.
       if (inbound.type != FlovaLinkMessageType::FlowControl) {
         logEventCompletedId_ = logEventPendingId_;
@@ -542,8 +528,7 @@ class ArduinoFlovaLink : public FlovaClientLink {
     }
     if (!receiver_) return;
     flova::Message& message = pendingRecords_->inboundMessage_;
-    message.~Message();
-    new (&message) flova::Message();
+    message.reset();
     if (inbound.type == FlovaLinkMessageType::Acknowledgement) {
       message.kind = flova::MessageKind::Acknowledgement;
       message.messageId = inbound.body.acknowledgement.acknowledgedMessageId;
@@ -554,14 +539,13 @@ class ArduinoFlovaLink : public FlovaClientLink {
     } else if (inbound.type == FlovaLinkMessageType::Rejection) {
       message.kind = flova::MessageKind::Rejection;
       message.messageId = inbound.body.acknowledgement.acknowledgedMessageId;
-      strncpy(message.reason, inbound.body.acknowledgement.reasonCode,
-              sizeof(message.reason) - 1);
+      flova::Value::copy(message.reason, inbound.body.acknowledgement.reasonCode);
     } else if (inbound.type == FlovaLinkMessageType::Command) {
       message.kind = flova::MessageKind::WriteRequest;
       message.datastreamId = inbound.body.command.datastreamId;
       message.revision = inbound.body.command.desiredVersion;
       message.expiresAtUtcMs = inbound.body.command.expiresAtUtcMs;
-      message.origin = origin(inbound.body.command.isUserCommand);
+      message.origin = flova::Origin::CloudAutomation;
       idText(message.commandId, sizeof(message.commandId), inbound.body.command.commandId);
       idText(message.correlationId, sizeof(message.correlationId), inbound.body.command.correlationId);
       if (!message.datastreamId)
@@ -577,36 +561,45 @@ class ArduinoFlovaLink : public FlovaClientLink {
       return;
     }
     receiver_(receiverContext_, message);
+    message.value = flova::Value();
   }
 
   FlovaArduinoPlatform& platform_;
   ArduinoDeviceLink transport_;
+  flova::RetryBackoff reconnectBackoff_;
+  uint64_t pendingHeartbeatId_ = 0;
+  uint64_t lifecyclePendingId_ = 0;
+  uint64_t lifecycleAckId_ = 0;
+  uint64_t logEventPendingId_ = 0, logEventCompletedId_ = 0;
+  uint64_t pendingTimeRequestId_ = 0;
+  bool (*enterHandshake_)(void*) = nullptr;
+  bool (*leaveHandshake_)(void*) = nullptr;
+  void* handshakeContext_ = nullptr;
+  flova::MessageReceiver receiver_ = nullptr;
+  void* receiverContext_ = nullptr;
+  uint32_t connectionAttempts_ = 0, connectionFailures_ = 0;
+  uint32_t retryStartedAt_ = 0;
+  uint32_t retryDelayMs_ = 0;
+  uint32_t onlineSince_ = 0;
+  uint32_t messageNonce_;
+  uint32_t pendingHeartbeatAt_ = 0;
+  static const uint32_t kHeartbeatAckTimeoutMs = 15000UL;
+#if FLOVA_LOGGING_ENABLED && FLOVA_LOG_LEVEL >= FLOVA_LOG_LEVEL_DEBUG
+  uint16_t consecutiveFailures_ = 0;
+#endif
+  char otaBootLayoutVersion_[FLOVA_LINK_OTA_TARGET_BYTES] = "legacy";
+  char pendingTimeCommandId_[sizeof("time-4294967295")] = {};
+  FlovaOtaStrategy otaStrategy_ = FlovaOtaStrategy::None;
   bool configured_ = false;
   bool bootstrapCommittedPending_ = false;
   bool otaPending_ = false;
   bool resourceUnavailable_ = false;
   bool connectionAllowed_ = false;
-  uint32_t retryStartedAt_ = 0;
-  uint32_t retryDelayMs_ = 0;
-  uint32_t onlineSince_ = 0;
-#if FLOVA_LOGGING_ENABLED && FLOVA_LOG_LEVEL >= FLOVA_LOG_LEVEL_DEBUG
-  uint16_t consecutiveFailures_ = 0;
-#endif
+  bool handshakePaused_ = false;
+  bool maintenance_ = false;
   bool online_ = false;
+  bool sessionStable_ = false;
   bool heartbeatConfirmed_ = false;
-  uint32_t messageNonce_;
-  static const uint32_t kHeartbeatAckTimeoutMs = 15000UL;
-  uint64_t pendingHeartbeatId_ = 0;
-  uint64_t lifecyclePendingId_ = 0;
-  uint64_t lifecycleAckId_ = 0;
-  uint64_t logEventPendingId_ = 0, logEventCompletedId_ = 0;
-  uint32_t pendingHeartbeatAt_ = 0;
-  FlovaOtaStrategy otaStrategy_ = FlovaOtaStrategy::None;
   bool otaRollbackCapable_ = false;
   bool otaProfileSet_ = false;
-  char otaBootLayoutVersion_[FLOVA_LINK_OTA_TARGET_BYTES] = "legacy";
-  uint64_t pendingTimeRequestId_ = 0;
-  char pendingTimeCommandId_[sizeof("time-4294967295")] = {};
-  flova::MessageReceiver receiver_ = nullptr;
-  void* receiverContext_ = nullptr;
 };

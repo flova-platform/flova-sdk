@@ -1,5 +1,6 @@
 #include <FlovaLinux.h>
 
+#include <stdio.h>
 #include <unistd.h>
 
 namespace {

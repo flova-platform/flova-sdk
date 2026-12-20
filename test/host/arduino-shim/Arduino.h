@@ -6,7 +6,7 @@
 class HardwareSerial {
  public:
   void println(const char*) {}
-  int printf(const char*, ...) { return 0; }
+  int printf(const char*, ...) __attribute__((format(printf, 2, 3))) { return 0; }
 };
 
 extern HardwareSerial Serial;

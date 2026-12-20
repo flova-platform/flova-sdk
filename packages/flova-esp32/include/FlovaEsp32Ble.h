@@ -33,7 +33,8 @@ class FlovaEsp32Ble final {
                 clock_, logger_, entropy_, hardware_) {
     client_.setFirmwareTarget(FLOVA_ESP32_BLE_TARGET);
 #if FLOVA_ENABLE_OTA
-    client_.setOtaProfile(FlovaOtaStrategy::Ab, FLOVA_ESP32_BLE_LAYOUT, true);
+    client_.setOtaProfile(FlovaOtaStrategy::Ab, FLOVA_ESP32_BLE_LAYOUT,
+                          linkPlatform_.otaRollbackCapable());
 #endif
   }
 
@@ -47,7 +48,7 @@ class FlovaEsp32Ble final {
     const bool initialized = managed_.resume(FLOVA_ENABLE_BLE_CONTROL != 0);
 #endif
     if (!initialized) {
-      Serial.println("[flova] Bluetooth identity initialization failed");
+      FLOVA_SERIAL_PRINTLN_ERROR("[flova] Bluetooth identity initialization failed");
       return false;
     }
     if (managed_.automatic()) storage_.useBluetoothStorage();
@@ -67,10 +68,20 @@ class FlovaEsp32Ble final {
     if (!started_) return;
     client_.run();
     client_.recoverManaged(network_);
-    if (client_.restartRequired() && !customRestart_) ESP.restart();
+    if (client_.restartRequired() && !customRestart_) {
+      const uint32_t now = millis();
+      if (!restartPending_) {
+        restartPending_ = true;
+        restartRequestedAt_ = now;
+      } else if (static_cast<uint32_t>(now - restartRequestedAt_) >= 1000UL) {
+        ESP.restart();
+      }
+    } else {
+      restartPending_ = false;
+    }
 #if FLOVA_ENABLE_BLE_CONTROL
     client_.device().bluetoothControls(allowed_);
-    if (managed_.control[0]) nearby_.run(*this);
+    nearby_.run(*this);
 #endif
   }
   bool provisioning() const { return client_.provisioning(); }
@@ -110,6 +121,13 @@ class FlovaEsp32Ble final {
   }
   bool restartRequired() const { return client_.restartRequired(); }
   FlovaRestartReason restartReason() const { return client_.restartReason(); }
+  bool startProvisioning() {
+#if FLOVA_ENABLE_BLE_CONTROL
+    nearby_.stop();
+#endif
+    return client_.startProvisioning();
+  }
+  bool factoryReset() { return client_.factoryReset(); }
 
   template <typename T>
   flova::Datastream<T> datastream(const char* key) {
@@ -163,4 +181,6 @@ class FlovaEsp32Ble final {
 #endif
   bool started_ = false;
   bool customRestart_ = false;
+  bool restartPending_ = false;
+  uint32_t restartRequestedAt_ = 0;
 };

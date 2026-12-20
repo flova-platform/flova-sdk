@@ -5,8 +5,6 @@
 #include <string.h>
 #include <FlovaDatastreamHelpers.h>
 #include <FlovaDevice.h>
-#include <FlovaFactoryResetGesture.h>
-#include <FlovaProvisioning.h>
 #include <FlovaScheduler.h>
 
 class TestLink : public flova::Link {
@@ -58,8 +56,6 @@ static flova::WriteResult writeRelay(bool) { writes++; return reject ? flova::Wr
 static flova::WriteResult writeSetpoint(double) { numericWrites++; return flova::WriteResult::accept(); }
   static void writeCounter(int64_t) { voidWrites++; }
 
-class SessionStorage : public flova::Storage { public: flova::ProvisioningSession session; bool present = false; bool read(const char* key, void* out, size_t size) override { if (!present || strcmp(key, "session") || size != sizeof(session)) return false; memcpy(out, &session, size); return true; } bool write(const char* key, const void* value, size_t size) override { if (!strcmp(key, "session") && size == sizeof(session)) { memcpy(&session, value, size); present = true; } return true; } bool remove(const char*) override { return true; } };
-class TestBootstrap : public flova::LinkBootstrapClient { public: bool beginBootstrap(const flova::ProvisioningRequest&) override { return true; } flova::ProvisioningPoll poll(flova::ProvisioningSession& out) override { out.schemaVersion = 1; flova::Value::copy(out.deviceId, "device-1"); flova::Value::copy(out.linkUrl, "tls://device.example:9444"); flova::Value::copy(out.secret, "device-secret"); out.serverUtcMs = 100000; return flova::ProvisioningPoll::Complete; } };
 class TestWallClock : public flova::WallClock { public: bool valid = false; flova::LocalTime now = {2026, 7, 15, 3, 20, 0}; bool synchronized() const override { return valid; } bool localTime(const char*, flova::LocalTime& out) const override { out = now; return true; } };
 static int scheduledRuns;
 static void scheduledWrite() { scheduledRuns++; }
@@ -412,53 +408,6 @@ int main() {
   verifyLocalTimers();
   verifyFullCapacityAndIntegerSafety();
   verifyCustomCodeHelpers();
-  FlovaFactoryResetGesture resetGesture;
-  resetGesture.configure();
-  uint32_t gestureNow = 100;
-  assert(resetGesture.update(false, gestureNow) == FlovaFactoryResetGesture::None);
-  gestureNow += 500;
-  assert(resetGesture.update(false, gestureNow) == FlovaFactoryResetGesture::Armed);
-  for (int tap = 0; tap < 3; tap++) {
-    gestureNow += 10; resetGesture.update(true, gestureNow);
-    gestureNow += 50; resetGesture.update(true, gestureNow);
-    gestureNow += 10; resetGesture.update(false, gestureNow);
-    gestureNow += 50;
-    assert(resetGesture.update(false, gestureNow) == FlovaFactoryResetGesture::TapAccepted);
-  }
-  gestureNow += 10; resetGesture.update(true, gestureNow);
-  gestureNow += 50;
-  assert(resetGesture.update(true, gestureNow) == FlovaFactoryResetGesture::HoldStarted);
-  gestureNow += 10000;
-  assert(resetGesture.update(true, gestureNow) == FlovaFactoryResetGesture::ReleaseRequested);
-  gestureNow += 10; resetGesture.update(false, gestureNow);
-  gestureNow += 50;
-  assert(resetGesture.update(false, gestureNow) == FlovaFactoryResetGesture::Confirmed);
-
-  FlovaFactoryResetGesture stuckGesture;
-  stuckGesture.configure();
-  assert(stuckGesture.update(true, 100) == FlovaFactoryResetGesture::None);
-  assert(stuckGesture.update(true, 60100) == FlovaFactoryResetGesture::WindowClosed);
-
-  FlovaFactoryResetGesture holdGesture;
-  holdGesture.configure(3000, FlovaFactoryResetGesture::Hold, 1, 0, 20, false);
-  uint32_t holdNow = 100;
-  holdGesture.update(false, holdNow);
-  holdNow += 500;
-  assert(holdGesture.update(false, holdNow) == FlovaFactoryResetGesture::Armed);
-  holdNow += 20;
-  holdGesture.update(true, holdNow);
-  holdNow += 20;
-  assert(holdGesture.update(true, holdNow) == FlovaFactoryResetGesture::HoldStarted);
-  holdNow += 3000;
-  assert(holdGesture.update(true, holdNow) == FlovaFactoryResetGesture::Confirmed);
-
-  FlovaFactoryResetGesture wrapGesture;
-  wrapGesture.configure();
-  uint32_t wrapNow = 0xFFFFFF00UL;
-  wrapGesture.update(false, wrapNow);
-  wrapNow += 500;
-  assert(wrapGesture.update(false, wrapNow) == FlovaFactoryResetGesture::Armed);
-
 
   TestLink link; TestStorage storage; TestClock clock; TestLogger logger; flova::Device device(link, storage, clock, logger);
   flova::Datastream<bool> relay = device.datastream<bool>("relay");
@@ -516,8 +465,153 @@ int main() {
   assert(setpoint.write(15).accepted() && numericWrites == 1);
   flova::Message expired = command; expired.datastreamId = 1; expired.value = flova::Value::from(true); expired.expiresAtUtcMs = clock.utcMilliseconds() - 1; flova::Value::copy(expired.commandId, "cmd-expired"); link.inject(expired); assert(link.last.kind == flova::MessageKind::Error && strcmp(link.last.reason, "command_expired") == 0);
 
-  SessionStorage sessionStorage; TestBootstrap bootstrap; flova::Provisioner provisioner(bootstrap, sessionStorage, clock); flova::ProvisioningRequest request; flova::Value::copy(request.engineUrl, "https://device.example"); flova::Value::copy(request.token, "one-time-token"); flova::Value::copy(request.hardwareId, "stm32-123"); assert(provisioner.begin(request)); provisioner.run(); flova::ProvisioningSession restored; assert(provisioner.status() == flova::ProvisioningStatus::Ready && provisioner.load(restored) && !strcmp(restored.deviceId, "device-1") && clock.utcValid());
   TestWallClock wallClock; flova::Scheduler scheduler(wallClock); assert(scheduler.daily(20, 0, "IRST-3:30", scheduledWrite)); scheduler.run(); assert(scheduledRuns == 0); wallClock.valid = true; scheduler.run(); scheduler.run(); assert(scheduledRuns == 1); wallClock.now.day++; scheduler.run(); assert(scheduledRuns == 2);
+
+  // Regression: Narrow int datastream rejects out-of-range int64 commands.
+  {
+    TestLink narrowLink;
+    TestStorage narrowStorage;
+    TestClock narrowClock;
+    TestLogger narrowLogger;
+    flova::Device narrowDevice(narrowLink, narrowStorage, narrowClock, narrowLogger);
+    auto mode = narrowDevice.datastream<int>("mode");
+    static int lastMode = 0;
+    mode.onWrite(+[](int v) { lastMode = v; });
+    assert(narrowDevice.begin());
+    flova::Message bad;
+    bad.kind = flova::MessageKind::WriteRequest;
+    bad.datastreamId = 1;
+    bad.value = flova::Value::from(int64_t(3000000000LL));
+    flova::Value::copy(bad.commandId, "narrow-1");
+    narrowLink.inject(bad);
+    assert(narrowLink.lastResult.kind == flova::MessageKind::Error);
+    assert(strcmp(narrowLink.lastResult.reason, "out_of_range") == 0);
+    assert(!mode.hasValue() && lastMode == 0);
+  }
+
+  // Regression: invalid Text is not equal to "".
+  {
+    flova::Text invalid(nullptr, 5);
+    assert(!invalid.valid());
+    assert(!(flova::Value::from(invalid) == flova::Value::from("")));
+  }
+
+  // Pass 2: Text pointer-size packing, invalid sentinel, and move semantics.
+  {
+    static_assert(sizeof(flova::Text) == sizeof(void*),
+                  "flova::Text must pack to a single pointer");
+    flova::Text a("hello");
+    flova::Text b(static_cast<flova::Text&&>(a));
+    assert(a.valid() && a.empty());
+    assert(b.valid() && strcmp(b.c_str(), "hello") == 0);
+    flova::Text c;
+    c = static_cast<flova::Text&&>(b);
+    assert(b.valid() && b.empty());
+    assert(c.valid() && strcmp(c.c_str(), "hello") == 0);
+    flova::Text bad(nullptr, 3);
+    flova::Text badCopy(bad);
+    assert(!badCopy.valid() && badCopy.empty() && strcmp(badCopy.c_str(), "") == 0);
+  }
+
+  // Pass 2: empty/invalid-UTF-8 WriteResult::reason falls back safely;
+  //         narrow int mismatch rejected; factory reset blocked while paused;
+  //         resetIdentityState() clears outcomes and lastCloudRevision.
+  {
+    TestLink link;
+    TestStorage storage;
+    TestClock clock;
+    TestLogger logger;
+    flova::Device device(link, storage, clock, logger);
+    auto wide = device.datastream<int64_t>("count");
+    assert(wide.valid());
+    assert(!device.datastream<int>("count").valid());
+    auto cmd = device.datastream<bool>("cmd");
+    cmd.onWrite(+[](bool) { return flova::WriteResult::reject(""); });
+    auto badUtf8 = device.datastream<bool>("bad_utf8");
+    badUtf8.onWrite(+[](bool) { return flova::WriteResult::failure("\xC3"); });
+    assert(device.begin());
+
+    flova::Message req;
+    req.kind = flova::MessageKind::WriteRequest;
+    req.datastreamId = 2;
+    req.revision = 5;
+    req.value = flova::Value::from(true);
+    flova::Value::copy(req.commandId, "empty-reason");
+    link.inject(req);
+    assert(link.lastResult.kind == flova::MessageKind::Error);
+    assert(strcmp(link.lastResult.reason, "rejected") == 0);
+
+    req.datastreamId = 3;
+    flova::Value::copy(req.commandId, "bad-utf8-reason");
+    link.inject(req);
+    assert(link.lastResult.kind == flova::MessageKind::Error);
+    assert(strcmp(link.lastResult.reason, "failed") == 0);
+
+    device.resetIdentityState();
+    assert(!device.commandResultsPending());
+  }
+
+  // Pass 2: rapid local updates while prior revision is in-flight must not stall 5 s
+  //         and must keep the prior messageId intact for ACK settlement (incl. now == 0).
+  {
+    struct BusyLink : TestLink {
+      bool rejectSends = false;
+      bool send(const flova::Message& message) override {
+        if (rejectSends) return false;
+        return TestLink::send(message);
+      }
+    } link;
+    TestStorage storage;
+    TestClock clock;
+    clock.now = 0;
+    TestLogger logger;
+    flova::Device device(link, storage, clock, logger);
+    auto temp = device.datastream<int64_t>("temp");
+    assert(device.begin());
+    link.online = true;
+    assert(temp.report(1).accepted());
+    const uint64_t m1 = link.last.messageId;
+    assert(m1 != 0);
+
+    // Queue rev 2 at t=10 while link refuses send.
+    clock.now = 10;
+    link.rejectSends = true;
+    assert(temp.report(2).accepted());
+
+    // At t=60, rev 2 must retry immediately (not wait until t=5000).
+    clock.now = 60;
+    link.rejectSends = false;
+    device.run();
+    assert(link.last.messageId != m1);
+    assert(link.last.revision == 2);
+  }
+
+  // Pass 2: factory reset command (0x30) is rejected with "maintenance" while paused.
+  {
+    struct PausedLink : TestLink {
+      bool paused = true;
+      bool applicationPaused() const override { return paused; }
+    } link;
+    TestStorage storage;
+    TestClock clock;
+    TestLogger logger;
+    flova::Device device(link, storage, clock, logger);
+    static int resets = 0;
+    device.setFactoryResetHandler(+[](void*, const char*) {
+      ++resets;
+      return flova::WriteResult::accept();
+    }, nullptr);
+    assert(device.begin());
+    flova::Message req;
+    req.kind = flova::MessageKind::WriteRequest;
+    req.datastreamId = FLOVA_FACTORY_RESET_DATASTREAM_ID;
+    req.value = flova::Value::from(true);
+    flova::Value::copy(req.commandId, "fr-paused");
+    link.inject(req);
+    assert(resets == 0);
+    assert(link.lastResult.kind == flova::MessageKind::Error);
+    assert(strcmp(link.lastResult.reason, "maintenance") == 0);
+  }
 
   return 0;
 }

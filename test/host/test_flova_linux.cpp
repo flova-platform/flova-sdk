@@ -175,6 +175,47 @@ int main() {
   CHECK(updater.rollback());
   CHECK(stat(active, &current) == 0 && current.st_ino == original.st_ino);
 
+  // Regression: accurate stage() error codes for missing and mismatched-size sources.
+  CHECK(updater.stage("/nonexistent/flova-missing-source", "3.0.0", 6,
+                      "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03") ==
+        flova_linux::OtaStageResult::DownloadUnavailable);
+  CHECK(updater.stage(source, "3.0.0", sizeof(payload) + 10,
+                      "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03") ==
+        flova_linux::OtaStageResult::SizeMismatch);
+  CHECK(updater.stage(source, "3.0.0", 2,
+                      "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03") ==
+        flova_linux::OtaStageResult::SizeMismatch);
+
+  // Regression: empty root path is rejected (must not touch /).
+  flova_linux::OtaUpdater emptyUpdater("", "");
+  CHECK(emptyUpdater.stage(source, "1.0.0", sizeof(payload) - 1,
+                           "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03") ==
+        flova_linux::OtaStageResult::InvalidOffer);
+  CHECK(!emptyUpdater.activate("1.0.0"));
+  CHECK(!emptyUpdater.confirm("1.0.0"));
+  CHECK(!emptyUpdater.rollback());
+
+  // Regression: FileStorage::clear() removes "settings" and recordSize ignores dirs.
+  CHECK(storage.write("settings", value, sizeof(value)));
+  CHECK(storage.recordSize("settings") == sizeof(value));
+  CHECK(storage.recordSize("ota") == 0);
+  CHECK(storage.clear());
+  CHECK(storage.recordSize("settings") == 0);
+
+  // Regression: FlovaLinux owns copies of Config strings (safe against caller mutation).
+  {
+    char url[] = "tls://localhost:9444";
+    char id[] = "a28cbe21-fd34-4cf6-8f28-8264e90192c7";
+    char secret[] = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    FlovaLinux::Config config = {url, id, secret, directory};
+    FlovaLinux device(config);
+    url[0] = 'X';
+    id[0] = 'X';
+    secret[0] = 'X';
+    CHECK(device.begin());
+    CHECK(device.begin());  // idempotent
+  }
+
   for (const char* name : {"current", "failed", "confirmed"}) {
     char otaFile[sizeof(otaRoot) + 16];
     snprintf(otaFile, sizeof(otaFile), "%s/%s", otaRoot, name);

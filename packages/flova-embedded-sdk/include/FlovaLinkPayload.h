@@ -45,13 +45,13 @@ inline bool validUtf8(const uint8_t* text, size_t length) {
 // LEB128. Signed integers use ZigZag. IEEE floats use network byte order.
 class Writer {
  public:
-  Writer(uint8_t* data, size_t capacity) : data_(data), capacity_(capacity) {}
+  Writer(uint8_t* data, size_t capacity) : data_(data), capacity_(data ? capacity : 0) {}
   size_t size() const { return used_; }
 
   bool number(uint64_t n) {
     do {
       if (used_ == capacity_) return false;
-      data_[used_++] = (n & 127) | (n >= 128 ? 128 : 0);
+      data_[used_++] = static_cast<uint8_t>((n & 127) | (n >= 128 ? 128 : 0));
       n >>= 7;
     } while (n);
     return true;
@@ -95,7 +95,7 @@ class Writer {
     if (sizeof(T) > capacity_ - used_) return false;
     Bits bits;
     memcpy(&bits, &value, sizeof(bits));
-    for (size_t i = sizeof(bits); i; --i) data_[used_++] = bits >> (8 * (i - 1));
+    for (size_t i = sizeof(bits); i; --i) data_[used_++] = static_cast<uint8_t>(bits >> (8 * (i - 1)));
     return true;
   }
   uint8_t* data_;
@@ -104,11 +104,12 @@ class Writer {
 
 class Reader {
  public:
-  explicit Reader(const FrameView& frame) : data_(frame.payload), left_(frame.payloadLength) {}
-  Reader(const uint8_t* data, size_t size) : data_(data), left_(size) {}
+  explicit Reader(const FrameView& frame) : data_(frame.payload), left_(frame.payload ? frame.payloadLength : 0) {}
+  Reader(const uint8_t* data, size_t size) : data_(data), left_(data ? size : 0) {}
   size_t remaining() const { return left_; }
   bool done() const { return !left_; }
   template <typename T> bool number(T& out) {
+    static_assert(static_cast<T>(-1) > 0, "Reader::number requires unsigned or bool");
     uint64_t n = 0;
     for (unsigned shift = 0; shift <= 63 && left_; shift += 7) {
       const uint8_t b = *data_++;
@@ -130,9 +131,9 @@ class Reader {
   template <size_t N>
   bool text(char (&out)[N], size_t limit = 96, bool empty = false) {
     size_t n;
-    if (!number(n) || n >= N || n > limit || n > left_ || (!empty && !n) ||
-        memchr(data_, 0, n) || !validUtf8(data_, n)) return false;
-    memcpy(out, data_, n);
+    if (!number(n) || n >= N || n > limit || n > left_ || (!empty && !n)) return false;
+    if (n && (memchr(data_, 0, n) || !validUtf8(data_, n))) return false;
+    if (n) memcpy(out, data_, n);
     out[n] = 0;
     data_ += n;
     left_ -= n;
@@ -179,7 +180,8 @@ class Reader {
       case FlovaLinkValueKind::Float64: return fixed<uint64_t>(v.data.float64) && isfinite(v.data.float64);
       case FlovaLinkValueKind::Text: {
         size_t n;
-        if (!number(n) || n > left_ || memchr(data_, 0, n) || !validUtf8(data_, n)) return false;
+        if (!number(n) || n > left_) return false;
+        if (n && (memchr(data_, 0, n) || !validUtf8(data_, n))) return false;
         v.data.text = {reinterpret_cast<const char*>(data_), n};
         data_ += n;
         left_ -= n;

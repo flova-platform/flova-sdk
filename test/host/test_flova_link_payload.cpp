@@ -82,4 +82,14 @@ int main() {
   assert(!Reader(frame).text(text));
   bytes[0] = 0; bytes[1] = 2;
   assert(!Reader(frame).scalar(v));
+  // Regression: null buffers and empty text must not dereference/UB.
+  assert(!Writer(nullptr, 16).number(1));
+  assert(!Reader(nullptr, 16).number(n));
+  uint8_t emptyTextPayload[2] = {static_cast<uint8_t>(FlovaLinkValueKind::Text), 0};
+  FlovaLinkValue emptyDecoded = {};
+  assert(Reader(emptyTextPayload, sizeof(emptyTextPayload)).scalar(emptyDecoded));
+  assert(emptyDecoded.data.text.length == 0);
+  uint8_t emptyLen[1] = {0};
+  char out[4] = {'x', 'x', 'x', 'x'};
+  assert(Reader(emptyLen, 1).text(out, 4, true) && out[0] == '\0');
 }

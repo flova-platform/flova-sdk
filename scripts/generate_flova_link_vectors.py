@@ -77,6 +77,7 @@ VECTORS = [
     (0x10, "heartbeat_pin_references", [7, 123_456, 1, "1.0.0", "universal_esp32", b"", b"", {0: 1_310_720, 1: 0, 2: "legacy", 3: False}, {**CAPS, 8: True}]),
     (0x06, "bootstrap_pin_references", {0: b"t" * 32, 1: SECRET, 2: "esp-aabbcc", 3: "universal-esp8266", 4: {**CAPS, 8: True}}),
     (0x31, "settings", [[["dry_adc", 1, I64(675), 71], ["wet_adc", 1, I64(300), 71]]]),
+    (0x31, "settings_negative", [[["offset", 1, I64(-42), 71]]]),
     (0x32, "settings_applied", []),
     (0x33, "settings_rejected", []),
     (0x34, "hello", []),
@@ -94,6 +95,9 @@ def main():
     root = Path(__file__).resolve().parents[1]
     with (root / "protocol/message-types.csv").open(encoding="utf-8") as manifest:
         declared = {int(row["type"], 16): row["name"] for row in csv.DictReader(manifest)}
+    names = [name for _, name, _ in VECTORS]
+    if len(names) != len(set(names)):
+        raise SystemExit("Link vector names must be unique")
     covered = {code for code, name, _ in VECTORS if declared.get(code) == name}
     if set(declared) != covered or any(code not in declared for code, _, _ in VECTORS):
         raise SystemExit("Link vectors must cover every declared opcode by name and use only declared opcodes")
@@ -132,8 +136,8 @@ def main():
         payload = encode(semantic)
         wide = index > 65535
         frame = struct.pack(">BBH", message_type, 0x83 if wide else 3, len(payload)) + index.to_bytes(8 if wide else 2, "big") + payload
-        if len(frame) > 512:
-            raise ValueError(f"{name} vector exceeds frame limit")
+        if len(payload) > 500 or len(frame) > 512:
+            raise ValueError(f"{name} vector exceeds payload/frame limit")
         rows.append({
             "name": name,
             "message_type": message_type,

@@ -1,12 +1,15 @@
 // Exercise the private transport without adding an application-facing test API.
 #include "../../packages/flova-linux/src/FlovaLinuxPlatform.h"
 
+using flova_linux::detail::LinuxPlatform;
+
 #include <assert.h>
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {

@@ -40,9 +40,7 @@ def local_broker():
             stderr=subprocess.DEVNULL,
         )
         ctx = ssl.create_default_context(cafile=str(crt))
-        server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.maximum_version = server.maximum_version = ssl.TLSVersion.TLSv1_2
-        server.load_cert_chain(crt, key)
+        ctx.maximum_version = ssl.TLSVersion.TLSv1_2
         # Temporary test-only credentials in a private directory.
         (root / "mosquitto.conf").write_text(
             "listener 8883\nallow_anonymous true\ncertfile /bench/cert.pem\nkeyfile /bench/key.pem\nset_tcp_nodelay true\n"
@@ -74,19 +72,25 @@ def local_broker():
                 .strip()
                 .split(":")[-1]
             )
-            for _ in range(50):
+            for attempt in range(50):
                 try:
-                    with ctx.wrap_socket(
-                        socket.create_connection((HOST, port), 2), server_hostname=HOST
-                    ):
-                        break
+                    raw = socket.create_connection((HOST, port), 2)
+                    try:
+                        with ctx.wrap_socket(raw, server_hostname=HOST):
+                            break
+                    except BaseException:
+                        raw.close()
+                        raise
                 except OSError:
                     time.sleep(0.1)
-                    if _ == 49:
+                    if attempt == 49:
                         subprocess.run(["docker", "logs", container], check=False)
                         raise
-            yield ctx, server, port, crt, container
+            yield ctx, None, port, crt, container
         finally:
             subprocess.run(
-                ["docker", "rm", "-f", container], stdout=subprocess.DEVNULL, check=True
+                ["docker", "rm", "-f", container],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
             )

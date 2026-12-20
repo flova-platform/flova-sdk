@@ -1,5 +1,6 @@
 #pragma once
 
+#include <FlovaEsp8266FlashLog.h>
 #include <FlovaFlashLog.h>
 
 #include <time.h>
@@ -7,7 +8,6 @@
 #include <WiFiClientSecureBearSSL.h>
 #include <StackThunk.h>
 
-#include <FlovaTlsRoots.h>
 #include <FlovaEsp8266Memory.h>
 
 #ifndef FLOVA_HTTPS_TIMEOUT_MS
@@ -65,9 +65,13 @@ inline TlsResourceStatus tlsResourceStatus(TlsUse use,
 
 inline void logTlsHeap(const char* stage, const TlsHeapStats& stats) {
 #if FLOVA_LOGGING_ENABLED && FLOVA_LOG_LEVEL >= FLOVA_LOG_LEVEL_DEBUG
-  FLOVA_SERIAL_PRINTF_DEBUG("[flova] TLS heap %s dram_free=%u dram_max=%u dram_frag=%u%% stack_free=%u tls_stack_used=%u\n",
-                  stage, stats.dramFree, stats.dramMaxBlock, stats.dramFragmentation,
-                  stats.stackFree, stats.tlsStackUsed);
+  FLOVA_SERIAL_PRINTF_DEBUG("[flova] TLS heap %s dram_free=%lu dram_max=%lu dram_frag=%u%% stack_free=%lu tls_stack_used=%lu\n",
+                  stage,
+                  static_cast<unsigned long>(stats.dramFree),
+                  static_cast<unsigned long>(stats.dramMaxBlock),
+                  static_cast<unsigned>(stats.dramFragmentation),
+                  static_cast<unsigned long>(stats.stackFree),
+                  static_cast<unsigned long>(stats.tlsStackUsed));
 #else
   (void)stage;
   (void)stats;
@@ -78,8 +82,9 @@ inline const char* tlsResourceError(TlsResourceStatus) {
   return "insufficient_tls_heap";
 }
 
-inline void configureOtaTls(BearSSL::WiFiClientSecure& client) {
+inline void configureOtaTls(BearSSL::WiFiClientSecure& client, time_t now = 0) {
   client.setBufferSizes(FLOVA_ESP8266_OTA_TLS_RX_BYTES, FLOVA_ESP8266_TLS_TX_BYTES);
+  if (now >= 1700000000) client.setX509Time(now);
 }
 
 inline void configureLinkTls(BearSSL::WiFiClientSecure& client,
