@@ -108,36 +108,58 @@ inline ProvisioningBootMode provisioningBootMode(bool hasCredentials,
                            : ProvisioningBootMode::Bootstrap;
 }
 
+namespace detail {
+inline uint32_t fnv1a32(const void* data, size_t size) {
+  const uint8_t* bytes = static_cast<const uint8_t*>(data);
+  uint32_t hash = 2166136261u;
+  for (size_t i = 0; i < size; ++i) {
+    hash ^= bytes[i];
+    hash *= 16777619u;
+  }
+  return hash;
+}
+template <size_t N>
+inline bool terminatedText(const char (&field)[N]) {
+  return memchr(field, 0, N) != nullptr;
+}
+}  // namespace detail
+
 // Only the known hosted broker has an unambiguous successor. Never send
 // another deployment's credentials to the hosted service.
 inline const char* nativeLinkUrl(const char* url) {
-  if (!strncmp(url, "mqtts://mqtt.flova.ir:8883", kLinkUrlBytes) ||
-      !strncmp(url, "mqtts://mqtt.flova.ir", kLinkUrlBytes))
-    return "tls://device.flova.ir:9444";
-  if (!strncmp(url, "mqtts://mqtt.flova-cloud.xyz:8883", kLinkUrlBytes) ||
+  if (!url) return "";
+  if (!strncmp(url, "tls://device.flova.ir:9444", kLinkUrlBytes) ||
+      !strncmp(url, "tls://device.flova.ir:9444/", kLinkUrlBytes) ||
+      !strncmp(url, "tls://device.flova.ir", kLinkUrlBytes) ||
+      !strncmp(url, "tls://device.flova.ir/", kLinkUrlBytes) ||
+      !strncmp(url, "mqtts://mqtt.flova.ir:8883", kLinkUrlBytes) ||
+      !strncmp(url, "mqtts://mqtt.flova.ir", kLinkUrlBytes) ||
+      !strncmp(url, "mqtts://mqtt.flova-cloud.xyz:8883", kLinkUrlBytes) ||
       !strncmp(url, "mqtts://mqtt.flova-cloud.xyz", kLinkUrlBytes))
     return "tls://device.flova-cloud.xyz:9444";
   return url;
 }
 
 inline bool configurationValid(const DeviceConfiguration& config) {
-  return config.deviceId[0] &&
-          strncmp(nativeLinkUrl(config.linkUrl), "tls://", 6) == 0 && config.linkSecret[0];
+  return detail::terminatedText(config.deviceId) &&
+         detail::terminatedText(config.linkUrl) &&
+         detail::terminatedText(config.linkSecret) &&
+         detail::terminatedText(config.templateVersionId) &&
+         detail::terminatedText(config.checksum) &&
+         config.deviceId[0] &&
+         strncmp(nativeLinkUrl(config.linkUrl), "tls://", 6) == 0 && config.linkSecret[0];
 }
 
 inline uint32_t provisioningChecksum(const ProvisioningState& handoff) {
-  const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&handoff);
-  uint32_t hash = 2166136261u;
-  for (size_t i = 0; i < sizeof(handoff); ++i) {
-    hash ^= bytes[i];
-    hash *= 16777619u;
-  }
-  return hash;
+  return detail::fnv1a32(&handoff, sizeof(handoff));
 }
 
 inline bool provisioningValid(const ProvisioningState& handoff) {
-  return handoff.token[0] && handoff.linkSecret[0] &&
-          strncmp(nativeLinkUrl(handoff.linkUrl), "tls://", 6) == 0;
+  return detail::terminatedText(handoff.linkUrl) &&
+         detail::terminatedText(handoff.token) &&
+         detail::terminatedText(handoff.linkSecret) &&
+         handoff.token[0] && handoff.linkSecret[0] &&
+         strncmp(nativeLinkUrl(handoff.linkUrl), "tls://", 6) == 0;
 }
 
 inline void makeProvisioningImage(const ProvisioningState& handoff,
@@ -154,6 +176,7 @@ inline void makeProvisioningImage(const ProvisioningState& handoff,
 
 inline bool verifyProvisioningImage(const ProvisioningHandoffImage& image) {
   return image.version == kConfigurationImageVersion &&
+         detail::terminatedText(image.lastError) &&
          provisioningValid(image.handoff) &&
          image.checksum == provisioningChecksum(image.handoff);
 }
@@ -199,9 +222,10 @@ inline void sanitizeProvisioningError(const char* input, char (&output)[N]) {
     }
   }
   if (!cursor) {
-    const char fallback[] = "bootstrap_failed";
-    strncpy(output, fallback, N - 1);
-    cursor = strlen(output);
+    static const char fallback[] = "bootstrap_failed";
+    const size_t fallbackLength = sizeof(fallback) - 1;
+    cursor = fallbackLength < N - 1 ? fallbackLength : N - 1;
+    if (cursor) memcpy(output, fallback, cursor);
   }
   output[cursor] = 0;
 }
@@ -215,20 +239,22 @@ struct ConfigurationImage {
 };
 
 inline uint32_t configurationChecksum(const DeviceConfiguration& config) {
-  const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&config);
-  uint32_t hash = 2166136261u;
-  for (size_t i = 0; i < sizeof(config); ++i) {
-    hash ^= bytes[i];
-    hash *= 16777619u;
-  }
-  return hash;
+  return detail::fnv1a32(&config, sizeof(config));
 }
 
 inline void makeConfigurationImage(const DeviceConfiguration& config,
                                    ConfigurationImage& image) {
   image.version = kConfigurationImageVersion;
-  image.configuration = config;
-  image.checksum = configurationChecksum(config);
+  if (&config != &image.configuration) {
+    memset(&image.configuration, 0, sizeof(image.configuration));
+    copyBounded(config.deviceId, image.configuration.deviceId);
+    copyBounded(config.linkUrl, image.configuration.linkUrl);
+    copyBounded(config.linkSecret, image.configuration.linkSecret);
+    copyBounded(config.templateVersionId, image.configuration.templateVersionId);
+    copyBounded(config.checksum, image.configuration.checksum);
+    image.configuration.generation = config.generation;
+  }
+  image.checksum = configurationChecksum(image.configuration);
 }
 
 inline bool verifyConfigurationImage(const ConfigurationImage& image) {

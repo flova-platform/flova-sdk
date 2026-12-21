@@ -3,12 +3,13 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <math.h>
 #include <string.h>
 #include "FlovaBuildConfig.h"
 #include "FlovaDatastreamId.h"
+#include "FlovaDevicePorts.h"
 #include "FlovaStorageTypes.h"
 #include "FlovaText.h"
+#include "FlovaValue.h"
 
 // Board ports provide Link, Storage, Clock and Logger. The runtime dispatches
 // commands on the thread that calls Device::run().
@@ -20,205 +21,25 @@ namespace flova {
 
 static const size_t kMaxDatastreams = FLOVA_DATASTREAM_CAPACITY;
 
-enum class ConnectionState : uint8_t {
-  Starting, Provisioning, ConnectingNetwork, SynchronizingTime,
-  ConnectingCloud, Online, Retrying, Updating, Failed
-};
-enum class ValueType : uint8_t { Boolean, Int64, Float, Double, Text };
-enum class Mode : uint8_t { State, Sample, Command, Event };
-enum class Origin : uint8_t { Unknown, LocalLogic, SensorRead, PhysicalInput, UserCommand, CloudAutomation, DeviceRestore, Internal };
-enum class Quality : uint8_t { Good, Stale, Invalid, HardwareError };
-enum class WriteStatus : uint8_t { Accepted, Rejected, NoChange, Failed };
-enum class MessageKind : uint8_t {
-  StateUpdate,
-  WriteRequest,
-  Acknowledgement,
-  Error,
-  FlowControl,
-  Rejection,
-  Heartbeat,
-  TimeRequest,
-  TimeResponse,
-};
-
-struct WriteResult {
-  WriteStatus status;
-  const char* reason;
-  const char* message;
-  static WriteResult accept() { return {WriteStatus::Accepted, "", ""}; }
-  static WriteResult reject(const char* reason, const char* message = "") { return {WriteStatus::Rejected, reason, message}; }
-  static WriteResult noChange() { return {WriteStatus::NoChange, "", ""}; }
-  static WriteResult failure(const char* reason, const char* message = "") { return {WriteStatus::Failed, reason, message}; }
-  bool accepted() const { return status == WriteStatus::Accepted || status == WriteStatus::NoChange; }
-};
-
-inline WriteResult accept() { return WriteResult::accept(); }
-inline WriteResult unchanged() { return WriteResult::noChange(); }
-inline WriteResult reject(const char* reason, const char* message = "") {
-  return WriteResult::reject(reason, message);
-}
-
-struct Value {
-  ValueType type;
-  union { bool boolean; int64_t integer; float floating; double number; } scalar;
-  Text text;
-  Value() : type(ValueType::Text), scalar{} {}
-  static Value from(bool v) { Value out; out.type = ValueType::Boolean; out.scalar.boolean = v; return out; }
-  static Value from(int64_t v) { Value out; out.type = ValueType::Int64; out.scalar.integer = v; return out; }
-  static Value from(float v) { Value out; out.type = ValueType::Float; out.scalar.floating = v; return out; }
-  static Value from(double v) { Value out; out.type = ValueType::Double; out.scalar.number = v; return out; }
-  static Value from(const char* v) { return from(Text(v)); }
-  static Value from(const Text& v) { Value out; out.text = v; return out; }
-  template <size_t N>
-  static void copy(char (&target)[N], const char* source) {
-    if (!source) source = "";
-    const size_t length = strnlen(source, N - 1);
-    memcpy(target, source, length);
-    target[length] = 0;
-  }
-};
-
-inline bool validValue(const Value& value) {
-  switch (value.type) {
-    case ValueType::Boolean: case ValueType::Int64: return true;
-    case ValueType::Float: return isfinite(value.scalar.floating);
-    case ValueType::Double: return isfinite(value.scalar.number);
-    case ValueType::Text: return value.text.valid();
-  }
-  return false;
-}
-
-inline bool operator==(const Value& a, const Value& b) {
-  if (a.type != b.type) return false;
-  if (a.type == ValueType::Boolean) return a.scalar.boolean == b.scalar.boolean;
-  if (a.type == ValueType::Int64) return a.scalar.integer == b.scalar.integer;
-  if (a.type == ValueType::Float) return a.scalar.floating == b.scalar.floating;
-  if (a.type == ValueType::Double) return a.scalar.number == b.scalar.number;
-  return strcmp(a.text.c_str(), b.text.c_str()) == 0;
-}
-
-
-struct Message {
-  MessageKind kind;
-  DatastreamId datastreamId;
-  Value value;
-  char unresolvedKey[FLOVA_MAX_DATASTREAM_KEY_LENGTH + 1] = {};
-  char commandId[37];
-  char correlationId[37];
-  char reason[49];
-  uint32_t revision;
-  uint64_t messageId;
-  uint64_t timestamp;
-  uint64_t monotonic;
-  uint64_t expiresAtUtcMs;
-  uint32_t retryAfterMs;
-  Origin origin;
-  uint8_t resultStatus;
-  Message()
-      : kind(MessageKind::StateUpdate),
-        datastreamId(FLOVA_INVALID_DATASTREAM_ID), value(),
-        revision(0),
-        messageId(0),
-        timestamp(0),
-        monotonic(0),
-        expiresAtUtcMs(0),
-        retryAfterMs(0),
-        origin(Origin::Unknown),
-        resultStatus(0) {
-    commandId[0] = correlationId[0] = reason[0] = 0;
-  }
-};
-
-typedef bool (*DatastreamKeyReader)(void*, size_t, char*, size_t);
-
-typedef void (*MessageReceiver)(void* context, const Message& message);
-
-
-class Clock;
-class Link {
- public:
-  virtual ~Link() {}
-  // Transport callbacks must queue bounded work and return. Device::run()
-  // owns the point at which queued messages may invoke application hardware.
-  virtual bool begin() = 0;
-  virtual bool connected() const = 0;
-  virtual bool applicationPaused() const { return false; }
-  virtual bool acceptsText(const Text&, size_t, uint32_t) const { return true; }
-  virtual bool send(const Message& message) = 0;
-  virtual void poll() = 0;
-  virtual void setReceiver(MessageReceiver receiver, void* context) = 0;
-  virtual uint32_t messageNonce() const = 0;
-  virtual void streamKeys(DatastreamKeyReader, void*) {}
-  virtual void streamCapacity(uint16_t) {}
-  virtual void attachClock(Clock*) {}
-};
-
-class Storage {
- public:
-  virtual ~Storage() {}
-  // The runtime owns service startup. Volatile or application-initialized
-  // storage can keep the default; board storage overrides it.
-  virtual bool begin() { return true; }
-  virtual bool read(const char* key, void* output, size_t size) = 0;
-  virtual size_t recordSize(const char*) { return 0; }
-  virtual bool write(const char* key, const void* value, size_t size) = 0;
-  virtual bool remove(const char* key) = 0;
-  // Removes only records owned by the Flova runtime.
-  virtual bool clear() { return false; }
-  virtual StorageInfo capabilities() const { return StorageInfo(); }
-  // Backend facts for explicit developer diagnostics, never feature opt-in.
-  virtual StorageInfo info() const { return capabilities(); }
-  // Explicit diagnostics may refresh expensive filesystem accounting. Normal
-  // mutations must not traverse the filesystem just to update a usage counter.
-  virtual void refreshCapacity() {}
-};
-
-class Clock {
- public:
-  virtual ~Clock() {}
-  virtual uint64_t milliseconds() const = 0;
-  virtual bool utcValid() const { return false; }
-  virtual uint64_t utcMilliseconds() const { return 0; }
-  virtual void setUtc(uint64_t, uint64_t) {}
-};
-class Logger { public: virtual ~Logger() {} virtual void log(const char* message) = 0; };
-
-struct Diagnostics {
-  uint32_t droppedHistory, expiredHistory, rejectedDeliveries, queueOverflow,
-      storageFailures, duplicateCommands, clockSyncFailures;
-  Diagnostics()
-      : droppedHistory(0), expiredHistory(0), rejectedDeliveries(0),
-        queueOverflow(0), storageFailures(0), duplicateCommands(0),
-        clockSyncFailures(0) {}
-};
-
-template <typename T> struct Snapshot {
-  T value;
-  bool hasValue;
-  uint64_t updatedAt;
-  Origin origin;
-  Quality quality;
-  bool dirty;
-  uint32_t revision;
-};
-
 class Device;
 template <typename T> class Datastream;
 template <typename T> class Setting;
-template <typename T> struct Codec;
 
 class Device {
  public:
   typedef WriteResult (*FactoryResetHandler)(void* context,
                                              const char* commandId);
   Device(Link& link, Storage& storage, Clock& clock, Logger& logger)
-      : link_(link), storage_(storage), clock_(clock), logger_(logger), count_(0),
+      : link_(link), storage_(storage), clock_(clock), logger_(logger),
         nextMessageId_(static_cast<uint64_t>(link.messageNonce()) << 32),
+        count_(0),
         factoryResetHandler_(nullptr), factoryResetContext_(nullptr), started_(false) {}
 
   bool begin() {
     if (started_) return false;
-    if (!link_.messageNonce()) return false;
+    const uint32_t nonce = link_.messageNonce();
+    if (!nonce) return false;
+    if ((nextMessageId_ >> 32) == 0) nextMessageId_ = static_cast<uint64_t>(nonce) << 32;
     linkAttached_ = true;
     link_.streamKeys(readKey, this);
     link_.attachClock(&clock_);
@@ -242,22 +63,37 @@ class Device {
     link_.attachClock(nullptr);
     linkAttached_ = false;
     started_ = false;
+    resetSessionState();
   }
 
   // Call from the board loop. Hardware handlers and queued remote commands
   // are applied only through this lifecycle boundary.
   void run() { runLoop(true); }
 
+  void resetIdentityState() {
+    for (auto& slot : outcomes_) {
+      slot.reply.reset();
+      slot.retryAt = 0;
+      slot.pending = false;
+    }
+    for (size_t i = 0; i < count_; ++i) stateAt(i).lastCloudRevision = 0;
+    resetSessionState();
+  }
+
  private:
+  void resetSessionState() {
+    for (auto& d : deliveries_) d = Delivery{};
+    stateRetryAt_ = 0;
+    pendingTimeId_[0] = 0;
+    timeRetryAt_ = 0;
+    for (size_t i = 0; i < count_; ++i) stateAt(i).dirty = false;
+    wasOnline_ = false;
+  }
+
   void runLoop(bool publishOutbound) {
     link_.poll();
     if (!publishOutbound || !started_ || !link_.connected()) {
-      if (wasOnline_) {
-        for (auto& d : deliveries_) d = Delivery{};
-        stateRetryAt_ = 0;
-        for (size_t i = 0; i < count_; ++i) stateAt(i).dirty = false;
-        wasOnline_ = false;
-      }
+      if (wasOnline_) resetSessionState();
       return;
     }
     wasOnline_ = true;
@@ -278,9 +114,6 @@ class Device {
     if (refresh) storage_.refreshCapacity();
     return storage_.info();
   }
-  void clearBluetoothControls() {
-    for (size_t i = 0; i < count_; ++i) stateAt(i).bluetooth = false;
-  }
   void bluetoothControls(DatastreamId (&ids)[4]) const {
     size_t n = 0;
     for (size_t i = 0; i < count_ && n < 4; ++i)
@@ -292,7 +125,10 @@ class Device {
     return static_cast<uint16_t>(count_ > kMaxDatastreams ? count_ : kMaxDatastreams);
   }
   bool ready() const { return started_ && link_.connected(); }
-  uint64_t originateMessageId() { return ++nextMessageId_; }
+  uint64_t originateMessageId() {
+    if (++nextMessageId_ == 0) ++nextMessageId_;
+    return nextMessageId_;
+  }
 
   void setFactoryResetHandler(FactoryResetHandler handler, void* context) {
     factoryResetHandler_ = handler;
@@ -322,7 +158,6 @@ class Device {
                    : WriteResult::failure("unknown_datastream");
   }
 
-
   WriteResult report(DatastreamId id, const Value& value,
                      Origin origin = Origin::SensorRead) {
     State* current = stateForId(id);
@@ -337,6 +172,22 @@ class Device {
   friend class ::FlovaSettingsStore;
   friend class ::FlovaManagedRegistry;
 
+  static_assert(FLOVA_COMMAND_DEDUP_CAPACITY > 0,
+                "FLOVA_COMMAND_DEDUP_CAPACITY must be positive");
+
+  static bool validKey(const char* key, size_t& outLength) {
+    if (!key || !*key) return false;
+    const size_t length = detail::boundedLength(key, FLOVA_MAX_DATASTREAM_KEY_LENGTH + 1);
+    if (length > FLOVA_MAX_DATASTREAM_KEY_LENGTH) return false;
+    outLength = length;
+    return true;
+  }
+
+  bool isCommandExpired(const Message& message) const {
+    return message.expiresAtUtcMs &&
+           (!clock_.utcValid() || clock_.utcMilliseconds() >= message.expiresAtUtcMs);
+  }
+
   // Cast back to the exact registered function type before invocation.
   using WriteHandler = void (*)();
   struct Descriptor {
@@ -344,24 +195,32 @@ class Device {
   };
 
   struct ParameterState {
-    ParameterState* next = nullptr;
-    bool seen = false;
     Value staged;
-    char key[FLOVA_MAX_DATASTREAM_KEY_LENGTH + 1] = {};
     Value value;
-    ValueType valueType = ValueType::Text;
+    ParameterState* next = nullptr;
+    char key[FLOVA_MAX_DATASTREAM_KEY_LENGTH + 1] = {};
+    ValueType valueType : 3;
+    bool narrowInt : 1;
+    bool seen : 1;
+    ParameterState() : valueType(ValueType::Text), narrowInt(false), seen(false) {}
   };
 
-  ParameterState* parameterFor(const char* key) {
-    if (!key || !*key || strnlen(key, FLOVA_MAX_DATASTREAM_KEY_LENGTH + 1) > FLOVA_MAX_DATASTREAM_KEY_LENGTH) return nullptr;
+  ParameterState* parameterFor(const char* key) const {
+    size_t length = 0;
+    if (!validKey(key, length)) return nullptr;
     for (auto* p = firstParameter_; p; p = p->next)
       if (!strcmp(p->key, key)) return p;
     return nullptr;
   }
 
   template <typename T> ParameterState* registerParameter(const char* key, const T& defaultValue) {
-    if (started_ || !key || !*key || strnlen(key, FLOVA_MAX_DATASTREAM_KEY_LENGTH + 1) > FLOVA_MAX_DATASTREAM_KEY_LENGTH) return nullptr;
-    if (ParameterState* existing = parameterFor(key)) return existing->valueType == Codec<T>::encode(defaultValue).type ? existing : nullptr;
+    size_t length = 0;
+    if (started_ || !validKey(key, length)) return nullptr;
+    if (ParameterState* existing = parameterFor(key)) {
+      if (existing->valueType != Codec<T>::valueType) return nullptr;
+      if (Codec<T>::isNarrowInt && !existing->narrowInt) return nullptr;
+      return existing;
+    }
     Value encoded = Codec<T>::encode(defaultValue);
     if (!Codec<T>::valid(defaultValue) || !validValue(encoded)) return nullptr;
     ParameterState* parameter = nullptr;
@@ -370,8 +229,9 @@ class Device {
 #endif
     if (!parameter && allocateParameter_) parameter = allocateParameter_();
     if (!parameter) return nullptr;
-    memcpy(parameter->key, key, strlen(key) + 1);
-    parameter->valueType = encoded.type;
+    memcpy(parameter->key, key, length + 1);
+    parameter->valueType = Codec<T>::valueType;
+    parameter->narrowInt = Codec<T>::isNarrowInt;
     parameter->value = encoded;
     parameter->next = firstParameter_;
     firstParameter_ = parameter;
@@ -379,7 +239,7 @@ class Device {
     return parameter;
   }
 
-  const Descriptor* descriptorFor(size_t slot) {
+  const Descriptor* descriptorFor(size_t slot) const {
     if (slot >= count_) return nullptr;
     return &descriptorAt(slot);
   }
@@ -395,27 +255,34 @@ class Device {
   }
 
   struct State {
-    Value payload;
-    uint8_t keyLength = 0;
     uint64_t updatedAt = 0;
-    uint32_t revision = 0;
-    uint32_t lastCloudRevision = 0;
+    Value payload;
     WriteHandler writeHandler = nullptr;
     WriteResult (*dispatch)(WriteHandler, void*, const Value&) = nullptr;
     void* writeContext = nullptr;
+    uint32_t revision = 0;
+    uint32_t lastCloudRevision = 0;
     DatastreamId id = FLOVA_INVALID_DATASTREAM_ID;
+    uint8_t keyLength = 0;
     ValueType valueType : 3;
-    bool bluetooth = false;
     Mode mode : 2;
     Origin origin : 3;
     Quality quality : 2;
+    bool bluetooth : 1;
+    bool narrowInt : 1;
     bool hasValue : 1;
     bool dirty : 1;
-    State() : valueType(ValueType::Text), mode(Mode::State),
-        origin(Origin::Unknown), quality(Quality::Stale), hasValue(false),
-        dirty(false)
-    {}
+    State()
+        : valueType(ValueType::Text),
+          mode(Mode::State),
+          origin(Origin::Unknown),
+          quality(Quality::Stale),
+          bluetooth(false),
+          narrowInt(false),
+          hasValue(false),
+          dirty(false) {}
   };
+
   // Managed clients can append pages during setup. Existing handles never move
   // and polling, commands and reports never allocate a page.
   static_assert(kMaxDatastreams > 0 && kMaxDatastreams < FLOVA_FACTORY_RESET_DATASTREAM_ID,
@@ -445,6 +312,10 @@ class Device {
     if (slot < kMaxDatastreams) return descriptors_[slot];
     return pageAt(slot).descriptors[(slot - kMaxDatastreams) % kPageSize];
   }
+  const Descriptor& descriptorAt(size_t slot) const {
+    if (slot < kMaxDatastreams) return descriptors_[slot];
+    return pageAt(slot).descriptors[(slot - kMaxDatastreams) % kPageSize];
+  }
   static Value readValue(const State& state) { return state.payload; }
   static void storeValue(State& state, const Value& value) { state.payload = value; }
 
@@ -461,14 +332,15 @@ class Device {
     return nullptr;
   }
 
-  State* state(const char* key, ValueType type) {
-    if (!key || !*key || strlen(key) > FLOVA_MAX_DATASTREAM_KEY_LENGTH ||
-        !strcmp(key, "__flova.factory_reset")) return nullptr;
+  State* state(const char* key, ValueType type, bool narrowInt = false) {
+    size_t length = 0;
+    if (!validKey(key, length) || !strcmp(key, "__flova.factory_reset")) return nullptr;
     for (size_t i = 0; i < count_; ++i) {
-      const Descriptor* descriptor = descriptorFor(i);
-      if (!descriptor) return nullptr;
-      if (strcmp(descriptor->key, key) == 0)
-        return stateAt(i).valueType == type ? &stateAt(i) : nullptr;
+      if (strcmp(descriptorAt(i).key, key) == 0) {
+        State& existing = stateAt(i);
+        if (existing.valueType != type || existing.narrowInt != narrowInt) return nullptr;
+        return &existing;
+      }
     }
     if (count_ >= FLOVA_FACTORY_RESET_DATASTREAM_ID - 1) return nullptr;
     if (count_ >= kMaxDatastreams) {
@@ -480,10 +352,11 @@ class Device {
         else pageAt(count_ - 1).next = page;
       }
     }
-    memcpy(descriptorAt(count_).key, key, strlen(key) + 1);
+    memcpy(descriptorAt(count_).key, key, length + 1);
     State& out = stateAt(count_++);
     out.valueType = type;
-    out.keyLength = strlen(key);
+    out.narrowInt = narrowInt;
+    out.keyLength = static_cast<uint8_t>(length);
     // Sensor helpers may first resolve inside loop(), after begin().
     if (started_) out.id = static_cast<DatastreamId>(count_);
     return &out;
@@ -494,7 +367,9 @@ class Device {
     return entry.id == id ? &entry : nullptr;
   }
 
-  static void receive(void* context, const Message& message) { static_cast<Device*>(context)->receive(message); }
+  static void receive(void* context, const Message& message) {
+    static_cast<Device*>(context)->receive(message);
+  }
   bool failBegin() {
     detachLink();
     return false;
@@ -548,8 +423,9 @@ class Device {
     slot->reply.messageId = 0;  // Reserved while the application callback runs.
     Value::copy(slot->reply.commandId, message.commandId);
     if (message.datastreamId == FLOVA_FACTORY_RESET_DATASTREAM_ID) {
-      if (message.expiresAtUtcMs &&
-          (!clock_.utcValid() || clock_.utcMilliseconds() >= message.expiresAtUtcMs))
+      if (link_.applicationPaused())
+        return acknowledge(*slot, message, WriteResult::failure("maintenance"), nullptr);
+      if (isCommandExpired(message))
         return acknowledge(*slot, message, WriteResult::reject(clock_.utcValid() ? "command_expired" : "utc_time_required"), nullptr);
       const WriteResult result =
           message.value.type == ValueType::Boolean && message.value.scalar.boolean &&
@@ -560,8 +436,9 @@ class Device {
       return;
     }
     State* current = stateForId(message.datastreamId);
-    if (!current) return acknowledge(*slot, message, WriteResult::reject("unknown_datastream"), 0);
-    if (message.expiresAtUtcMs && (!clock_.utcValid() || clock_.utcMilliseconds() >= message.expiresAtUtcMs)) return acknowledge(*slot, message, WriteResult::reject(clock_.utcValid() ? "command_expired" : "utc_time_required"), current);
+    if (!current) return acknowledge(*slot, message, WriteResult::reject("unknown_datastream"), nullptr);
+    if (isCommandExpired(message))
+      return acknowledge(*slot, message, WriteResult::reject(clock_.utcValid() ? "command_expired" : "utc_time_required"), current);
     bool stale = message.revision && message.revision <= current->lastCloudRevision;
     WriteResult result = stale
         ? current->hasValue ? WriteResult::noChange() : WriteResult::reject("state_unavailable")
@@ -580,19 +457,31 @@ class Device {
     link_.send(reply);
   }
 
+  const char* validateWriteValue(const State& state, const Value& value) const {
+    if (link_.applicationPaused()) return "maintenance";
+    if (state.valueType != value.type) return "type_mismatch";
+    if (!validValue(value)) return "invalid_value";
+    if (state.narrowInt && value.type == ValueType::Int64 &&
+        (value.scalar.integer < INT_MIN || value.scalar.integer > INT_MAX))
+      return "out_of_range";
+    if (value.type == ValueType::Text &&
+        !link_.acceptsText(value.text, state.keyLength, state.revision + 1))
+      return "invalid_text_payload";
+    return nullptr;
+  }
+
   // Release the comparison Value before receive() builds a reply.
 #if defined(__GNUC__)
   __attribute__((noinline))
 #endif
   WriteResult apply(State& state, const Value& value, Origin origin, bool publishState = true) {
-    if (link_.applicationPaused()) return WriteResult::failure("maintenance");
-    if (state.valueType != value.type) return WriteResult::reject("type_mismatch");
-    if (!validValue(value)) return WriteResult::reject("invalid_value");
-    if (value.type == ValueType::Text &&
-        !link_.acceptsText(value.text, state.keyLength, state.revision + 1))
-      return WriteResult::reject("invalid_text_payload");
-    if ((state.mode == Mode::Sample || state.mode == Mode::Event)) return WriteResult::reject("not_writable");
-    if (state.hasValue && readValue(state) == value && state.mode != Mode::Command) return WriteResult::noChange();
+    if (const char* error = validateWriteValue(state, value)) {
+      return link_.applicationPaused() ? WriteResult::failure(error) : WriteResult::reject(error);
+    }
+    if (state.mode == Mode::Sample || state.mode == Mode::Event)
+      return WriteResult::reject("not_writable");
+    if (state.hasValue && readValue(state) == value && state.mode != Mode::Command)
+      return WriteResult::noChange();
     return applyToWriter(state, value, origin, publishState);
   }
 
@@ -605,12 +494,9 @@ class Device {
   }
 
   WriteResult report(State& state, const Value& value, Origin origin) {
-    if (link_.applicationPaused()) return WriteResult::failure("maintenance");
-    if (state.valueType != value.type) return WriteResult::reject("type_mismatch");
-    if (!validValue(value)) return WriteResult::reject("invalid_value");
-    if (value.type == ValueType::Text &&
-        !link_.acceptsText(value.text, state.keyLength, state.revision + 1))
-      return WriteResult::reject("invalid_text_payload");
+    if (const char* error = validateWriteValue(state, value)) {
+      return link_.applicationPaused() ? WriteResult::failure(error) : WriteResult::reject(error);
+    }
     if (!link_.connected()) return WriteResult::reject("offline");
     update(state, value, origin);
     return WriteResult::accept();
@@ -622,9 +508,14 @@ class Device {
   }
 
   void update(State& state, const Value& value, Origin origin, bool publishState = true) {
-    storeValue(state, value); state.hasValue = true; state.origin = origin; state.quality = Quality::Good; state.revision++; state.updatedAt = clock_.milliseconds();
+    storeValue(state, value);
+    state.hasValue = true;
+    state.origin = origin;
+    state.quality = Quality::Good;
+    if (++state.revision == 0) state.revision = 1;
+    state.updatedAt = clock_.milliseconds();
     const bool bound = flovaValidDatastreamId(state.id);
-    state.dirty = publishState && bound && link_.connected();
+    state.dirty = publishState && started_ && bound && link_.connected();
     if (state.dirty) publish(state);
   }
 
@@ -638,13 +529,13 @@ class Device {
   // one timer/message record per declared datastream. A retry of a changed
   // value receives a fresh ID; an ACK only retires the revision actually sent.
   void publish(State& state) {
-    if (!flovaValidDatastreamId(state.id) || clock_.milliseconds() < stateRetryAt_) return;
+    const uint64_t now = clock_.milliseconds();
+    if (!flovaValidDatastreamId(state.id) || now < stateRetryAt_) return;
     const size_t slot = state.id - 1;
     Delivery* delivery = nullptr;
     for (auto& entry : deliveries_) {
       if (entry.messageId && entry.slot == slot) { delivery = &entry; break; }
     }
-    const uint64_t now = clock_.milliseconds();
     if (delivery && (now < delivery->retryAt ||
         (delivery->revision == state.revision && now - delivery->sentAt < 5000))) return;
     if (!delivery) {
@@ -658,23 +549,32 @@ class Device {
       for (auto& entry : deliveries_) if (!entry.messageId) { delivery = &entry; break; }
     }
     if (!delivery) return;
-    if (!delivery->messageId || delivery->revision != state.revision) {
-      delivery->messageId = originateMessageId();
-      delivery->revision = state.revision;
-      delivery->slot = static_cast<uint16_t>(slot);
-    }
-    Message message; message.kind = MessageKind::StateUpdate;
-    message.messageId = delivery->messageId; message.datastreamId = state.id;
-    message.value = readValue(state); message.revision = delivery->revision;
+    const bool hadPriorSend = delivery->messageId != 0;
+    const uint64_t messageId =
+        hadPriorSend && delivery->revision == state.revision
+            ? delivery->messageId
+            : originateMessageId();
+    Message message;
+    message.kind = MessageKind::StateUpdate;
+    message.messageId = messageId;
+    message.datastreamId = state.id;
+    message.value = readValue(state);
+    message.revision = state.revision;
     message.origin = state.origin;
     message.timestamp = clock_.utcValid() ? clock_.utcMilliseconds() : 0;
     message.monotonic = now;
     if (link_.send(message)) {
+      delivery->slot = static_cast<uint16_t>(slot);
+      delivery->messageId = messageId;
+      delivery->revision = state.revision;
       delivery->sentAt = now;
+      delivery->retryAt = 0;
       if (state.mode == Mode::Sample || state.mode == Mode::Event) state.dirty = false;
       publishCursor_ = (slot + 1) % count_;
+    } else if (hadPriorSend) {
+      delivery->retryAt = now + 50;
     } else {
-      *delivery = Delivery{};
+      stateRetryAt_ = now + 50;
     }
   }
 
@@ -692,7 +592,7 @@ class Device {
   }
 
   void acknowledge(Outcome& slot, const Message& request, const WriteResult& result, const State* state) {
-    slot.reply = Message();
+    slot.reply.reset();
     fillReply(slot.reply, request, result, state);
     sendResult(slot, clock_.milliseconds());
   }
@@ -705,6 +605,12 @@ class Device {
     Value::copy(reply.commandId, request.commandId);
     Value::copy(reply.correlationId, request.correlationId);
     Value::copy(reply.reason, result.reason);
+    if (!accepted) {
+      const size_t reasonLen = detail::boundedLength(reply.reason, sizeof(reply.reason) - 1);
+      if (!reasonLen || !detail::validUtf8(reply.reason, reasonLen))
+        Value::copy(reply.reason,
+                    result.status == WriteStatus::Rejected ? "rejected" : "failed");
+    }
     reply.revision = request.revision;
     reply.resultStatus = accepted ? 0 : result.status == WriteStatus::Rejected ? 4 : 3;
     if (result.status == WriteStatus::NoChange) reply.resultStatus = 2;
@@ -733,6 +639,7 @@ class Device {
       pendingTimeId_[0] = 0;
       ++diagnostics_.clockSyncFailures;
     }
+    if (now < timeRetryAt_) return;
     if (clock_.utcValid() && now - lastTimeRequest_ < 21600000ULL) return;
     Message request;
     request.kind = MessageKind::TimeRequest;
@@ -742,11 +649,16 @@ class Device {
              static_cast<unsigned long>(++timeSequence_));
     if (link_.send(request)) {
       lastTimeRequest_ = now;
+      timeRetryAt_ = 0;
       Value::copy(pendingTimeId_, request.commandId);
+    } else {
+      timeRetryAt_ = now + 1000;
     }
   }
   void acceptTime(const Message& response) {
-    if (!pendingTimeId_[0] || !response.timestamp || strcmp(response.commandId, pendingTimeId_)) return;
+    if (!pendingTimeId_[0] || !response.timestamp ||
+        !memchr(response.commandId, 0, sizeof(response.commandId)) ||
+        strcmp(response.commandId, pendingTimeId_)) return;
     const uint64_t elapsed = clock_.milliseconds() - lastTimeRequest_;
     const uint64_t uncertainty = elapsed / 2;
     pendingTimeId_[0] = 0;
@@ -765,38 +677,38 @@ class Device {
       if (rejected) ++diagnostics_.rejectedDeliveries;
       return;
     }
-    if (finishDelivery(messageId, rejected)) return;
+    finishDelivery(messageId, rejected);
   }
 
-  Link& link_; Storage& storage_; Clock& clock_; Logger& logger_; State states_[kMaxDatastreams]; size_t count_;
+  Link& link_;
+  Storage& storage_;
+  Clock& clock_;
+  Logger& logger_;
+  State states_[kMaxDatastreams];
 #if FLOVA_PARAMETER_CAPACITY
   ParameterState parameters_[FLOVA_PARAMETER_CAPACITY];
 #endif
-  ParameterState* firstParameter_ = nullptr;
-  ParameterState* (*allocateParameter_)() = nullptr;
-  size_t parameterCount_ = 0;
   Descriptor descriptors_[kMaxDatastreams]{};
   Delivery deliveries_[4];
-  size_t publishCursor_ = 0;
   Outcome outcomes_[FLOVA_COMMAND_DEDUP_CAPACITY];
   uint64_t lastTimeRequest_ = 0;
+  uint64_t timeRetryAt_ = 0;
+  uint64_t stateRetryAt_ = 0;
+  uint64_t nextMessageId_;
+  ParameterState* firstParameter_ = nullptr;
+  ParameterState* (*allocateParameter_)() = nullptr;
+  size_t count_;
+  size_t parameterCount_ = 0;
+  size_t publishCursor_ = 0;
+  FactoryResetHandler factoryResetHandler_;
+  void* factoryResetContext_;
+  Diagnostics diagnostics_;
   uint32_t timeSequence_ = 0;
   char pendingTimeId_[sizeof("time-4294967295")] = {};
-  uint64_t nextMessageId_;
-  Diagnostics diagnostics_;
-  FactoryResetHandler factoryResetHandler_; void* factoryResetContext_;
   bool started_;
   bool wasOnline_ = false;
-  uint64_t stateRetryAt_ = 0;
   bool linkAttached_ = false;
 };
-
-template <> struct Codec<bool> { static bool valid(bool) { return true; } static Value encode(bool v) { return Value::from(v); } static bool decode(const Value& v) { return v.scalar.boolean; } };
-template <> struct Codec<int> { static bool valid(int) { return true; } static Value encode(int v) { return Value::from(int64_t(v)); } static int decode(const Value& v) { return static_cast<int>(v.scalar.integer); } };
-template <> struct Codec<int64_t> { static bool valid(int64_t) { return true; } static Value encode(int64_t v) { return Value::from(v); } static int64_t decode(const Value& v) { return v.scalar.integer; } };
-template <> struct Codec<float> { static bool valid(float) { return true; } static Value encode(float v) { return Value::from(v); } static float decode(const Value& v) { return v.scalar.floating; } };
-template <> struct Codec<double> { static bool valid(double) { return true; } static Value encode(double v) { return Value::from(v); } static double decode(const Value& v) { return v.scalar.number; } };
-template <> struct Codec<Text> { static bool valid(const Text& v) { return v.valid(); } static Value encode(const Text& v) { return Value::from(v); } static Text decode(const Value& v) { return Text(v.text); } };
 
 template <typename T> class Datastream {
  public:
@@ -809,23 +721,23 @@ template <typename T> class Datastream {
   }
   T value() const {
     const Device::State* current = state();
-    return current && current->hasValue ? Codec<T>::decode(device_->readValue(*current)) : T();
+    return current && current->hasValue ? Codec<T>::decode(Device::readValue(*current)) : T();
   }
   Snapshot<T> snapshot() const {
     const Device::State* current = state();
     if (!current) return {T(), false, 0, Origin::Unknown, Quality::Stale, false, 0};
-    const T value = current->hasValue ? Codec<T>::decode(device_->readValue(*current)) : T();
+    const T value = current->hasValue ? Codec<T>::decode(Device::readValue(*current)) : T();
     return {value, current->hasValue, current->updatedAt, current->origin,
             current->quality, current->dirty, current->revision};
   }
   WriteResult write(const T& value) {
-    if (!Codec<T>::valid(value)) return WriteResult::reject("invalid_text");
+    if (!Codec<T>::valid(value)) return WriteResult::reject("invalid_value");
     Device::State* current = state();
     if (!current) return WriteResult::failure("registration_full");
     return device_->apply(*current, Codec<T>::encode(value), Origin::LocalLogic);
   }
   WriteResult report(const T& value, Origin origin = Origin::SensorRead) {
-    if (!Codec<T>::valid(value)) return WriteResult::reject("invalid_text");
+    if (!Codec<T>::valid(value)) return WriteResult::reject("invalid_value");
     Device::State* current = state();
     if (!current) return WriteResult::failure("registration_full");
     return device_->report(*current, Codec<T>::encode(value), origin);
@@ -866,29 +778,29 @@ template <typename T> class Datastream {
   Device::State* state() const { return state_; }
   Device* device_;
   Device::State* state_;
-
 };
 
 template <typename T> class Setting {
  public:
-  Setting(Device& device, Device::ParameterState* parameter) : device_(device), parameter_(parameter) {}
+  Setting() : parameter_(nullptr) {}
+  explicit Setting(Device::ParameterState* parameter) : parameter_(parameter) {}
+  Setting(Device&, Device::ParameterState* parameter) : parameter_(parameter) {}
   bool valid() const { return parameter_ != nullptr; }
   bool hasValue() const { return valid(); }
   T value() const { return hasValue() ? Codec<T>::decode(parameter_->value) : T(); }
  private:
-  Device& device_;
   Device::ParameterState* parameter_;
 };
 
 template <> inline Datastream<bool> Device::datastream<bool>(const char* key) { return Datastream<bool>(*this, state(key, ValueType::Boolean)); }
-template <> inline Datastream<int> Device::datastream<int>(const char* key) { return Datastream<int>(*this, state(key, ValueType::Int64)); }
-template <> inline Datastream<int64_t> Device::datastream<int64_t>(const char* key) { return Datastream<int64_t>(*this, state(key, ValueType::Int64)); }
+template <> inline Datastream<int> Device::datastream<int>(const char* key) { return Datastream<int>(*this, state(key, ValueType::Int64, true)); }
+template <> inline Datastream<int64_t> Device::datastream<int64_t>(const char* key) { return Datastream<int64_t>(*this, state(key, ValueType::Int64, false)); }
 template <> inline Datastream<float> Device::datastream<float>(const char* key) { return Datastream<float>(*this, state(key, ValueType::Float)); }
 template <> inline Datastream<double> Device::datastream<double>(const char* key) { return Datastream<double>(*this, state(key, ValueType::Double)); }
 template <> inline Datastream<Text> Device::datastream<Text>(const char* key) { return Datastream<Text>(*this, state(key, ValueType::Text)); }
 
 template <typename T> inline Setting<T> Device::setting(const char* key, const T& defaultValue) {
-  return Setting<T>(*this, registerParameter(key, defaultValue));
+  return Setting<T>(registerParameter(key, defaultValue));
 }
 
 }  // namespace flova

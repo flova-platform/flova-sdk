@@ -17,17 +17,4 @@ struct StorageInfo {
         writeGranularity(1), persistent(false), wearSensitive(false) {}
 };
 
-enum class HistoryOverflow : uint8_t { DropOldest, DropNewest };
-
-struct HistoryRetentionPolicy {
-  uint32_t maximumBytes;
-  uint32_t maximumRecords;
-  uint32_t maximumAgeSeconds;
-  uint32_t minimumIntervalMs;
-  HistoryOverflow overflow;
-  HistoryRetentionPolicy()
-      : maximumBytes(0), maximumRecords(0), maximumAgeSeconds(0), minimumIntervalMs(0),
-        overflow(HistoryOverflow::DropOldest) {}
-};
-
 }  // namespace flova

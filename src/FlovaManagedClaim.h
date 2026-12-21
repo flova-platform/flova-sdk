@@ -1,5 +1,6 @@
 #pragma once
 
+#include "FlovaPhaseStorage.h"
 #include "FlovaProvisioningAdapter.h"
 #include "FlovaProvisioningHandoff.h"
 #include "FlovaWifiProvisioning.h"
@@ -40,15 +41,19 @@ struct ManagedClaim {
   static PendingWrite accept(Storage& storage, ProvisioningHandoffImage& image,
                              const ProvisioningHandoff& input, FlovaEntropySource& entropy,
                              FlovaProvisioningAdapter* adapter = nullptr) {
-    memset(&image, 0, sizeof(image));
-    if (!copyBounded(input.linkUrl, image.handoff.linkUrl, true) ||
-        !copyBounded(input.token, image.handoff.token, true) ||
-        !(adapter ? adapter->linkSecret(image.handoff.token, image.handoff.linkSecret, entropy)
-                  : generateSecret(image.handoff.linkSecret, entropy))) return PendingWrite::Invalid;
-    makeProvisioningImage(image.handoff, image);
-    if (!storage.write("prov_pending", &image, sizeof(image))) return PendingWrite::WriteFailed;
-    if (!read(storage, image)) return PendingWrite::VerifyFailed;
-    return storage.remove("prov_error") ? PendingWrite::Accepted : PendingWrite::ClearErrorFailed;
+    FlovaPhaseStorage<ProvisioningHandoffImage> staged;
+    if (!staged.create()) return PendingWrite::WriteFailed;
+    memset(&*staged, 0, sizeof(*staged));
+    if (!copyBounded(input.linkUrl, staged->handoff.linkUrl, true) ||
+        !copyBounded(input.token, staged->handoff.token, true) ||
+        !(adapter ? adapter->linkSecret(staged->handoff.token, staged->handoff.linkSecret, entropy)
+                  : generateSecret(staged->handoff.linkSecret, entropy))) return PendingWrite::Invalid;
+    makeProvisioningImage(staged->handoff, *staged);
+    if (!storage.write("prov_pending", &*staged, sizeof(*staged))) return PendingWrite::WriteFailed;
+    if (!read(storage, *staged)) return PendingWrite::VerifyFailed;
+    if (!storage.remove("prov_error")) return PendingWrite::ClearErrorFailed;
+    image = *staged;
+    return PendingWrite::Accepted;
   }
 
   static bool persistProgress(Storage& storage, ProvisioningHandoffImage& image) {

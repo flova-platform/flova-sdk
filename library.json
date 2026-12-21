@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/platformio/platformio-core/develop/platformio/package/schema/library.json",
   "name": "FlovaSDK",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "Bounded local-first Flova device SDK for ESP32, ESP8266, and custom targets",
   "keywords": ["flova", "iot", "esp32", "esp8266", "arduino"],
   "homepage": "https://github.com/flova-platform/flova-sdk",
@@ -18,7 +18,7 @@
   ],
   "license": "MIT",
   "frameworks": "*",
-  "platforms": "*",
+  "platforms": ["espressif32", "espressif8266"],
   "headers": [
     "FlovaSDK.h",
     "FlovaDevice.h",
@@ -27,8 +27,5 @@
     "FlovaEsp32.h",
     "FlovaEsp8266.h"
   ],
-  "dependencies": {
-    "ArduinoJson": "^6.21.5"
-  },
   "examples": ["examples/*"]
 }

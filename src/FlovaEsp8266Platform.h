@@ -6,6 +6,7 @@
 #include <FlovaEsp8266OtaWriter.h>
 
 #endif
+#include <FlovaEsp8266FlashLog.h>
 #include <FlovaFlashLog.h>
 
 #include <Arduino.h>
@@ -16,10 +17,10 @@
 #endif
 #include <WiFiClientSecureBearSSL.h>
 #include <bearssl/bearssl_hash.h>
-#include <lwip/dns.h>
 #include <new>
 
 #include <FlovaArduinoPlatform.h>
+#include <FlovaLinkParsing.h>
 #include <FlovaOtaTimeout.h>
 #include <FlovaEsp8266TlsProfile.h>
 
@@ -33,6 +34,10 @@ class FlovaEsp8266Platform final : public FlovaArduinoPlatform {
   bool connected() override { return client_ && client_->connected(); }
   int available() override { return client_ ? client_->available() : 0; }
   int read() override { return client_ ? client_->read() : -1; }
+  int read(uint8_t* dst, size_t maxLen) override {
+    if (!client_ || !dst || !maxLen) return 0;
+    return client_->read(dst, maxLen);
+  }
   bool linkClosed() const override { return !open_; }
 
   bool beginLink() override {
@@ -59,8 +64,7 @@ class FlovaEsp8266Platform final : public FlovaArduinoPlatform {
   FlovaLinkOpenStatus pollLink() override {
     if (opening_) {
       opening_ = false;
-      flova::TlsHeapStats heap;
-      const auto resources = flova::tlsResourceStatus(flova::TlsUse::Link, &heap);
+      const auto resources = flova::tlsResourceStatus(flova::TlsUse::Link);
 #if FLOVA_LOGGING_ENABLED && FLOVA_LOG_LEVEL >= FLOVA_LOG_LEVEL_DEBUG
       logLinkHeap("before Link");
 #endif
@@ -125,8 +129,9 @@ class FlovaEsp8266Platform final : public FlovaArduinoPlatform {
     if (stats.dramFree < minHeap_) minHeap_ = stats.dramFree;
     if (stats.dramMaxBlock < minBlock_) minBlock_ = stats.dramMaxBlock;
     flova::logTlsHeap(stage, stats);
-    FLOVA_SERIAL_PRINTF_DEBUG("[flova] Link sampled_min_heap=%u sampled_min_block=%u\n",
-                              minHeap_, minBlock_);
+    FLOVA_SERIAL_PRINTF_DEBUG("[flova] Link sampled_min_heap=%lu sampled_min_block=%lu\n",
+                              static_cast<unsigned long>(minHeap_),
+                              static_cast<unsigned long>(minBlock_));
   }
 #endif
   const char* linkError() const override { return linkError_; }
@@ -145,6 +150,7 @@ class FlovaEsp8266Platform final : public FlovaArduinoPlatform {
 
   bool serviceLinkWrite() override {
     if (!linkWriteBusy()) return true;
+    if (!client_) return false;
     // Stock BearSSL::write() already flushes each TLS fragment. A second TCP
     // flush here only adds another peer-ACK wait; application delivery is
     // tracked by Link ACKs, not by waiting synchronously for TCP ACKs.
@@ -158,7 +164,13 @@ class FlovaEsp8266Platform final : public FlovaArduinoPlatform {
 #if FLOVA_ENABLE_OTA
   uint32_t otaMaxImageBytes() const override { return ESP.getFreeSketchSpace(); }
   FlovaOtaStrategy otaStrategy() const override { return FlovaOtaStrategy::Ab; }
-  const char* otaBootLayoutVersion() const override { return "esp8266-staged-copy"; }
+  const char* otaBootLayoutVersion() const override {
+#if defined(FLOVA_OTA_BOOT_LAYOUT_VERSION)
+    return FLOVA_OTA_BOOT_LAYOUT_VERSION;
+#else
+    return "esp8266-staged-copy";
+#endif
+  }
   bool otaRollbackCapable() const override { return false; }
 
   flova::OtaInstallResult installOta(const FlovaLinkOtaOffer& offer) override {
@@ -178,7 +190,7 @@ class FlovaEsp8266Platform final : public FlovaArduinoPlatform {
     ClientRelease release{*this};
     HTTPClient http;
     BearSSL::WiFiClientSecure& client = *client_;
-    flova::configureOtaTls(client);
+    flova::configureOtaTls(client, time(nullptr));
     client.setTrustAnchors(trustAnchors_);
     if (!http.begin(client, offer.url))
       return flova::OtaInstallResult::DownloadFailed;
@@ -190,6 +202,11 @@ class FlovaEsp8266Platform final : public FlovaArduinoPlatform {
       http.end();
       return flova::OtaInstallResult::DownloadFailed;
     }
+    WiFiClient* stream = http.getStreamPtr();
+    if (!stream) {
+      http.end();
+      return flova::OtaInstallResult::DownloadFailed;
+    }
     if (!Update.begin(offer.sizeBytes)) {
       http.end();
       return flova::OtaInstallResult::FlashFailed;
@@ -198,28 +215,28 @@ class FlovaEsp8266Platform final : public FlovaArduinoPlatform {
 
     br_sha256_context hash;
     br_sha256_init(&hash);
-    WiFiClient* stream = http.getStreamPtr();
     uint32_t written = 0;
     uint32_t lastProgressAt = millis();
-    while (http.connected() && written < offer.sizeBytes) {
+    while ((http.connected() || stream->available() > 0) && written < offer.sizeBytes) {
       if (flovaOtaTimedOut(millis(), startedAt, lastProgressAt, flova::kHttpsTimeoutMs)) {
         writer.abort();
         http.end();
         return flova::OtaInstallResult::DownloadFailed;
       }
-      const size_t available = stream->available();
-      if (!available) {
-        if (millis() - lastProgressAt >= flova::kHttpsTimeoutMs) {
-          writer.abort();
-          http.end();
-          return flova::OtaInstallResult::DownloadFailed;
-        }
+      const int avail = stream->available();
+      if (avail <= 0) {
         delay(1);
         continue;
       }
+      const size_t available = static_cast<size_t>(avail);
       const size_t remaining = offer.sizeBytes - written;
       const size_t count = stream->readBytes(writeData_, min(remaining, min(available, sizeof(writeData_))));
-      if (!count || !writer.write(writeData_, count)) {
+      if (!count) {
+        writer.abort();
+        http.end();
+        return flova::OtaInstallResult::DownloadFailed;
+      }
+      if (!writer.write(writeData_, count)) {
         writer.abort();
         http.end();
         return flova::OtaInstallResult::FlashFailed;
@@ -229,9 +246,13 @@ class FlovaEsp8266Platform final : public FlovaArduinoPlatform {
       lastProgressAt = millis();
     }
     http.end();
+    if (written != offer.sizeBytes) {
+      writer.finish(false);
+      return flova::OtaInstallResult::DownloadFailed;
+    }
     uint8_t digest[32] = {};
     br_sha256_out(&hash, digest);
-    if (written != offer.sizeBytes || !hashMatches(digest, sizeof(digest), offer.sha256)) {
+    if (!flova::sha256HexMatches(digest, sizeof(digest), offer.sha256)) {
       writer.finish(false);
       return flova::OtaInstallResult::HashMismatch;
     }
@@ -262,26 +283,13 @@ class FlovaEsp8266Platform final : public FlovaArduinoPlatform {
     writeOffset_ = 0;
   }
 
-#if FLOVA_ENABLE_OTA
-  static bool hashMatches(const uint8_t* bytes, size_t length,
-                          const char* expected) {
-    static const char digits[] = "0123456789abcdef";
-    if (!bytes || !expected || strlen(expected) != length * 2) return false;
-    for (size_t i = 0; i < length; ++i) {
-      if (expected[i * 2] != digits[bytes[i] >> 4] ||
-          expected[i * 2 + 1] != digits[bytes[i] & 0x0f]) return false;
-    }
-    return true;
-  }
-
-#endif
   BearSSL::WiFiClientSecure* client_ = nullptr;
   BearSSL::X509List* trustAnchors_ = nullptr;
   bool open_ = false;
   bool opening_ = false;
   char linkHost_[128] = {};
   uint16_t linkPort_ = 0;
-  uint8_t writeData_[526] = {};
+  uint8_t writeData_[512] = {};
   size_t writeLength_ = 0;
   size_t writeOffset_ = 0;
   bool resourceUnavailable_ = false;

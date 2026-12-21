@@ -13,9 +13,3 @@ inline bool flovaValidDatastreamId(DatastreamId id) {
   return id != FLOVA_INVALID_DATASTREAM_ID &&
          id != FLOVA_FACTORY_RESET_DATASTREAM_ID;
 }
-
-struct DatastreamRuntime {
-  DatastreamId id;
-  uint8_t type;
-  uint8_t flags;
-};

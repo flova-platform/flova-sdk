@@ -37,6 +37,7 @@ inline TlsResourceStatus tlsResourceStatusFor(
   uint32_t dramLargestAllocation =
       (sslContextBytes > x509ContextBytes ? sslContextBytes : x509ContextBytes);
   if (stackBytes > dramLargestAllocation) dramLargestAllocation = stackBytes;
+  if (use == TlsUse::Ota && 4096 > dramLargestAllocation) dramLargestAllocation = 4096;
   dramLargestAllocation += kTlsDramBlockReserveBytes;
   const uint32_t dramRequired = sslContextBytes + x509ContextBytes + stackBytes +
       kTlsDramReserveBytes + (use == TlsUse::Ota ? 4096 : 0);

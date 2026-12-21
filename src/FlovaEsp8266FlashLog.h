@@ -17,7 +17,13 @@ __attribute__((noinline)) void logFlashLiteral(Logger& logger, PGM_P text) {
 #ifndef FLOVA_LOG_RAW
 #define FLOVA_LOG_RAW(logger, literal) ::flova::logFlashLiteral(logger, PSTR(literal))
 #endif
+#ifndef FLOVA_FORMAT
 #define FLOVA_FORMAT(out, size, literal, ...) snprintf_P(out, size, PSTR(literal), __VA_ARGS__)
+#endif
+#ifndef FLOVA_SERIAL_PRINTF_RAW
 #define FLOVA_SERIAL_PRINTF_RAW(literal, ...) Serial.printf_P(PSTR(literal), __VA_ARGS__)
+#endif
+#ifndef FLOVA_SERIAL_PRINTLN_RAW
 #define FLOVA_SERIAL_PRINTLN_RAW(literal) Serial.println(F(literal))
+#endif
 #endif

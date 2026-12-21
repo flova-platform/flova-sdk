@@ -38,6 +38,8 @@ class FlovaWifiRecovery {
   FlovaWifiRecovery(flova::Storage& storage, FlovaWifiNetworkRuntime& network)
       : storage_(storage), network_(network) {}
   bool begin() {
+    restoreFailed_ = false;
+    candidate_ = flova::WifiRuntimeData{};
     if (!storage_.read("wifi", &previous_, sizeof(previous_)) ||
         !flova::validWifiRuntimeData(previous_)) {
       error_ = "wifi_storage_failed"; return false;
@@ -71,7 +73,9 @@ class FlovaWifiRecovery {
     }
     if (flova::sameWifi(previous_, candidate_)) { state_ = State::Committed; return; }
     if (!flova::writeWifiVerified(storage_, "wifi_trial", previous_)) {
-      fail("wifi_storage_failed"); restoreFailed_ = true; return;
+      storage_.remove("wifi_trial");
+      fail("wifi_storage_failed");
+      return;
     }
     if (!flova::writeWifiVerified(storage_, "wifi", candidate_) ||
         !storage_.remove("wifi_trial")) {
@@ -125,9 +129,12 @@ class FlovaWifiRecovery {
     previous_ = flova::WifiRuntimeData{};
     restoreFailed_ = false;
   }
-  void requestRestart(uint32_t now) { restartAt_ = now ? now : 1; }
+  void requestRestart(uint32_t now) {
+    restartPending_ = true;
+    restartAt_ = now;
+  }
   bool restartDue(uint32_t now) const {
-    return restartAt_ && static_cast<uint32_t>(now - restartAt_) >= 1000UL;
+    return restartPending_ && static_cast<uint32_t>(now - restartAt_) >= 1000UL;
   }
   State state() const { return state_; }
   const char* error() const { return error_; }
@@ -142,5 +149,6 @@ class FlovaWifiRecovery {
   const char* error_ = "";
   uint32_t startedAt_ = 0;
   uint32_t restartAt_ = 0;
+  bool restartPending_ = false;
   bool restoreFailed_ = false;
 };

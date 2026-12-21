@@ -4,8 +4,6 @@
 #include <stdint.h>
 
 #include <FlovaFeatures.h>
-#include <FlovaLinkStream.h>
-#include <FlovaFlashLog.h>
 
 #include <FlovaClientLink.h>
 
@@ -18,13 +16,21 @@ enum class FlovaLinkOpenStatus : uint8_t {
 // Board policy for the bounded Arduino Device Link core. The core owns the
 // protocol queues and TCP stream parser; a board owns the concrete client,
 // TLS/resource setup, non-blocking write behavior, and OTA implementation.
-class FlovaArduinoPlatform : public FlovaLinkStream {
+class FlovaArduinoPlatform {
  public:
   virtual ~FlovaArduinoPlatform() {}
-  size_t write(const uint8_t* data, size_t length) override {
-    return submitLinkWrite(data, length) ? length : 0;
+  virtual bool connected() = 0;
+  virtual int available() = 0;
+  virtual int read() = 0;
+  virtual int read(uint8_t* dst, size_t maxLen) {
+    size_t count = 0;
+    while (count < maxLen) {
+      const int byte = read();
+      if (byte < 0) break;
+      dst[count++] = static_cast<uint8_t>(byte);
+    }
+    return static_cast<int>(count);
   }
-  bool writeBusy() const override { return linkWriteBusy(); }
   virtual bool linkClosed() const = 0;
   virtual bool beginLink() { return true; }
   virtual bool startLink(const char* host, uint16_t port) = 0;

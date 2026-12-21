@@ -13,17 +13,8 @@
 #error "Define the Flova resource capacities in the board build profile"
 #endif
 
-#ifndef FLOVA_DATASTREAM_LOGGING
-#define FLOVA_DATASTREAM_LOGGING 0
-#endif
-
 // Runtime Link timing is intentionally off by default. ESP8266 serial output
 // is synchronous and changes the latency being measured.
 #ifndef FLOVA_LINK_PERFORMANCE_LOGGING
 #define FLOVA_LINK_PERFORMANCE_LOGGING 0
-#endif
-
-// Firmware opts in to application-owned actuator control.
-#ifndef FLOVA_ACTUATOR_CONTROL
-#define FLOVA_ACTUATOR_CONTROL 0
 #endif

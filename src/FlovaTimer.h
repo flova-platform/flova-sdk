@@ -82,7 +82,7 @@ class Timer {
   };
 
   Id add(uint32_t periodMs, Callback callback, Mode mode) {
-    if (!periodMs || periodMs > INT32_MAX || !callback || nextId_ == UINT32_MAX) return 0;
+    if (!periodMs || periodMs > static_cast<uint32_t>(INT32_MAX) || !callback || nextId_ == UINT32_MAX) return 0;
     for (auto& entry : entries_) {
       if (entry.id) continue;
       // Do not recycle IDs when a slot is reused: a stale ID cannot cancel a

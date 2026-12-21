@@ -1,9 +1,7 @@
 #pragma once
 
-#include <stddef.h>
 #include <stdint.h>
 
-#include <FlovaDevice.h>
 #include <FlovaConfiguration.h>
 #include <FlovaProvisioningHandoff.h>
 

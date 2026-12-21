@@ -28,7 +28,9 @@ typedef void (*ScheduleHandler)();
 class Scheduler {
  public:
   static const size_t kCapacity = 8;
-  explicit Scheduler(WallClock& clock) : clock_(clock), count_(0) {}
+  explicit Scheduler(WallClock& clock) : clock_(clock), count_(0), running_(false) {}
+  Scheduler(const Scheduler&) = delete;
+  Scheduler& operator=(const Scheduler&) = delete;
 
   // The application owns the clock and timezone string for this scheduler's
   // lifetime. Entries/cursors are RAM-only and are registered again after reset.
@@ -47,11 +49,14 @@ class Scheduler {
   }
 
   void run() {
-    if (!clock_.synchronized()) return;
+    if (running_ || !clock_.synchronized()) return;
+    running_ = true;
     for (size_t i = 0; i < count_; ++i) {
-      LocalTime now;
+      LocalTime now = {};
       Entry& entry = entries_[i];
-      if (!clock_.localTime(entry.timezone, now) || now.weekday > 6 ||
+      if (!clock_.localTime(entry.timezone, now) || now.year == 0 ||
+          now.month < 1 || now.month > 12 || now.day < 1 || now.day > 31 ||
+          now.weekday > 6 ||
           !(entry.weekdays & (1u << now.weekday)) || now.hour != entry.hour ||
           now.minute != entry.minute) continue;
       const uint32_t date = static_cast<uint32_t>(now.year) * 10000UL +
@@ -60,6 +65,7 @@ class Scheduler {
       entry.lastDate = date;
       entry.handler();
     }
+    running_ = false;
   }
 
  private:
@@ -72,6 +78,7 @@ class Scheduler {
   WallClock& clock_;
   Entry entries_[kCapacity];
   size_t count_;
+  bool running_;
 };
 
 }  // namespace flova
