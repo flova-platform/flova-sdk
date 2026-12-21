@@ -67,9 +67,18 @@ def main() -> int:
         limits = PROFILES[target]
         usages = {name: -1 for name, _, _ in limits}
         for path in directory.rglob("*.su"):
+            # PlatformIO also emits stack reports for Arduino and vendor libraries.
+            location = path.relative_to(directory).parts
+            if location[0].startswith("FrameworkArduino") or (
+                re.fullmatch(r"lib[0-9a-f]+", location[0]) and not location[1].lower().startswith("flova")
+            ):
+                continue
             for line in path.read_text(errors="replace").splitlines():
                 parts = line.split("\t")
                 if len(parts) < 3 or not parts[1].isdigit():
+                    continue
+                # Arduino templates can also be instantiated in project objects.
+                if "/framework-arduinoespressif" in parts[0]:
                     continue
                 if parts[2] != "static":
                     print(f"{target} non-static stack usage ({parts[2]}): {parts[0]}")
