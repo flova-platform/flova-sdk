@@ -84,6 +84,7 @@ class ManagedEsp32 {
   }
   using State = FlovaClient::State;
   FLOVA_CLIENT_FACADE_COMMON_METHODS(client_)
+  void setOtaEnabled(bool enabled) { enableOta(enabled); }
   void setOtaProfile(FlovaOtaStrategy strategy, const char* bootLayoutVersion) {
     client_.setOtaProfile(strategy, bootLayoutVersion, false);
   }
