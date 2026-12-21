@@ -63,6 +63,8 @@ FlovaSDK is the official embedded C++ SDK for connecting ESP32, ESP8266, Linux, 
 
 It provides a simple interface for device provisioning, configuration, typed datastreams, and communication with Flova.
 
+In 3.0, Linux applications include `<FlovaLinux.h>` directly. `<FlovaSDK.h>` is for ESP32 and ESP8266. For custom boards, see the [portable example](examples/board-port-basic/src/main.cpp).
+
 ## Installation
 
 **PlatformIO**
@@ -71,7 +73,7 @@ Add FlovaSDK to your `platformio.ini`:
 
 ```ini
 lib_deps =
-    flova-platform/FlovaSDK@^2.0.0
+    flova-platform/FlovaSDK@^3.0.0
 ```
 
 **Arduino IDE**
