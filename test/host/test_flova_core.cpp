@@ -213,12 +213,14 @@ static bool verifyRamCommands() {
   command.value = flova::Value::from(true);
   strcpy(command.commandId, "toggle");
   const int before = writes;
+  device.run();
   link.inject(command);
   const uint64_t id = link.lastResult.messageId;
   if (link.stateSends || relay.snapshot().dirty || !relay.value() ||
       !link.lastResult.value.scalar.boolean) return false;
+  link.lastResult.messageId = 0;
   link.online = false; device.run();
-  clock.now += 6000;
+  clock.now += 200;
   link.online = true; device.run();
   if (!device.commandResultPending("toggle") || link.lastResult.messageId != id) return false;
   link.acknowledge(id);
@@ -352,6 +354,9 @@ static void verifyResultFlowControl() {
   control.kind = flova::MessageKind::FlowControl;
   control.messageId = resultId; control.retryAfterMs = 60000;
   link.inject(control);
+  device.run();
+  link.online = false; device.run();
+  link.online = true;
   const int before = link.sends - link.stateSends;
   clock.utc = 100000;
   clock.now += 5001; device.run(); link.inject(request);

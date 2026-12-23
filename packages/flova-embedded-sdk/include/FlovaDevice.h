@@ -82,6 +82,10 @@ class Device {
 
  private:
   void resetSessionState() {
+    // The old socket can no longer deliver its ACK. Replay the cached result
+    // on reconnect, preserving explicit backpressure and the original ID.
+    for (auto& slot : outcomes_)
+      if (slot.pending && !slot.flowControlled) slot.retryAt = 0;
     for (auto& d : deliveries_) d = Delivery{};
     stateRetryAt_ = 0;
     pendingTimeId_[0] = 0;
@@ -324,6 +328,7 @@ class Device {
     Message reply;
     uint64_t retryAt = 0;
     bool pending = false;
+    bool flowControlled = false;
   };
 
   Outcome* pendingResult(uint64_t id) {
@@ -386,8 +391,10 @@ class Device {
         stateRetryAt_ = until;
         return;
       }
-      if (auto* slot = pendingResult(message.messageId)) slot->retryAt = until;
-      else
+      if (auto* slot = pendingResult(message.messageId)) {
+        slot->retryAt = until;
+        slot->flowControlled = true;
+      } else
         for (auto& entry : deliveries_)
           if (entry.messageId && entry.messageId == message.messageId) entry.retryAt = until;
       return;
@@ -619,6 +626,7 @@ class Device {
   }
 
   void sendResult(Outcome& slot, uint64_t now) {
+    slot.flowControlled = false;
     // Allow five seconds for an ACK only after the transport accepts the
     // result. A busy link has nothing to acknowledge. Retry the same ID.
     slot.retryAt = now + 5000;
