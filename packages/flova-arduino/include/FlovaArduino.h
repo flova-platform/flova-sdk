@@ -337,11 +337,20 @@ class FlovaClient {
       device_.runLoop(true);
       if (lifecycle_ != FlovaLifecycle::Runtime) return;
       hardware_.serviceActuators(link_.connected() && !link_.applicationPaused());
-      if (factoryResetPending_ &&
-          (!device_.commandResultPending(factoryResetCommandId_) ||
-           static_cast<uint32_t>(millis() - factoryResetRequestedAt_) >= kFactoryResetAckGraceMs)) {
-        factoryReset();
-        return;
+      if (factoryResetPending_) {
+        const auto resultStatus = device_.commandResultStatus(factoryResetCommandId_);
+        const bool authRejected =
+            !link_.connected() && strcmp(link_.connectionError(), "link_auth_rejected") == 0;
+        if (resultStatus == flova::CommandResultStatus::Acknowledged || authRejected) {
+          factoryReset();
+          return;
+        }
+        if (resultStatus == flova::CommandResultStatus::Rejected ||
+            static_cast<uint32_t>(millis() - factoryResetRequestedAt_) >= kFactoryResetConfirmTimeoutMs) {
+          factoryResetPending_ = false;
+          factoryResetRequestedAt_ = 0;
+          factoryResetCommandId_[0] = 0;
+        }
       }
       if (networkSetup_) return;
       processOta();
@@ -706,7 +715,7 @@ class FlovaClient {
   static const uint32_t kBootstrapTimeoutMs = 30000UL;
   static const uint32_t kOtaHealthWindowMs = 30000UL;
   static const uint32_t kOtaHealthDeadlineMs = 120000UL;
-  static const uint32_t kFactoryResetAckGraceMs = 5000UL;
+  static const uint32_t kFactoryResetConfirmTimeoutMs = 60000UL;
   static const uint32_t kOtaPendingMagic = 0x4f544131UL;
 
   static FlovaProvisioningResponse handleProvisioning(
@@ -720,6 +729,8 @@ class FlovaClient {
     FlovaClient* self = static_cast<FlovaClient*>(context);
     if (!self || self->factoryResetPending_)
       return flova::WriteResult::noChange();
+    if (self->networkSetup_)
+      return flova::WriteResult::reject("network_setup_active");
     if (!copy(self->factoryResetCommandId_, commandId))
       return flova::WriteResult::reject("factory_reset_invalid");
     if (!self->provisioning_.invalidateOfflineAccess())
@@ -1034,6 +1045,7 @@ class FlovaClient {
   }
 
   void reportRuntimeStatus() {
+    if (factoryResetPending_) return;
     const bool connected = link_.connected();
     if (!connected) {
       runtimeReported_ = false;

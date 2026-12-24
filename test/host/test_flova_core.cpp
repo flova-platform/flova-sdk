@@ -435,10 +435,28 @@ int main() {
   flova::Value::copy(resetCommand.commandId, "factory-reset-1");
   link.inject(resetCommand);
   assert(factoryResets == 1 && device.commandResultPending("factory-reset-1"));
+  assert(device.commandResultStatus("factory-reset-1") == flova::CommandResultStatus::Pending);
+  assert(link.lastResult.value.type == flova::ValueType::Boolean &&
+         link.lastResult.value.scalar.boolean == true);
   device.run();
   assert(link.lastResult.kind == flova::MessageKind::Acknowledgement);
   link.acknowledge(link.lastResult.messageId);
   assert(!device.commandResultPending("factory-reset-1"));
+  assert(device.commandResultStatus("factory-reset-1") == flova::CommandResultStatus::Acknowledged);
+
+  flova::Message rejectedReset;
+  rejectedReset.kind = flova::MessageKind::WriteRequest;
+  rejectedReset.datastreamId = FLOVA_FACTORY_RESET_DATASTREAM_ID;
+  rejectedReset.value = flova::Value::from(true);
+  flova::Value::copy(rejectedReset.commandId, "factory-reset-rej");
+  link.inject(rejectedReset);
+  assert(device.commandResultStatus("factory-reset-rej") == flova::CommandResultStatus::Pending);
+  flova::Message rejection;
+  rejection.kind = flova::MessageKind::Rejection;
+  rejection.messageId = link.lastResult.messageId;
+  link.inject(rejection);
+  assert(!device.commandResultPending("factory-reset-rej"));
+  assert(device.commandResultStatus("factory-reset-rej") == flova::CommandResultStatus::Rejected);
 
   assert(temperature.hasValue() && temperature.value() == 31.5f);
   assert(counter.write(INT64_MAX).accepted() && counter.value() == INT64_MAX && voidWrites == 1);

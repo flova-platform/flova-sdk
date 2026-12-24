@@ -566,4 +566,52 @@ int main() {
     assert(link.publishCommandResult(res));
     assert(!peer.frames.empty());
   }
+  {
+    // End-to-end 0x30 factory_reset command -> 0x12 command_result with Bool(true).
+    TlsPeer peer;
+    ArduinoFlovaLink link(peer, entropy);
+    struct MemStorage final : public flova::Storage {
+      bool read(const char*, void*, size_t) override { return false; }
+      bool write(const char*, const void*, size_t) override { return true; }
+      bool remove(const char*) override { return true; }
+      bool clear() override { return true; }
+    } storage;
+    struct FixedClock final : public flova::Clock {
+      uint64_t milliseconds() const override { return nowMs; }
+      bool utcValid() const override { return true; }
+      uint64_t utcMilliseconds() const override { return 1799999999000ULL; }
+    } clock;
+    struct NullLogger final : public flova::Logger {
+      void log(const char*) override {}
+    } logger;
+    flova::Device device(link, storage, clock, logger);
+    static int frCalls = 0;
+    frCalls = 0;
+    device.setFactoryResetHandler([](void*, const char*) {
+      ++frCalls;
+      return flova::WriteResult::accept();
+    }, nullptr);
+    assert(link.configure("tls://device.example:9444",
+                          "00112233-4455-6677-8899-aabbccddeeff",
+                          "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"));
+    link.setConnectionAllowed(true);
+    assert(device.begin());
+    for (int i = 0; i < 4; ++i) device.run();
+    peer.sendFrame(0, flova_link_vector_auth_ok);
+    for (int i = 0; i < 4; ++i) device.run();
+    assert(link.connected());
+    peer.frames.clear();
+    peer.sendFrame(15, flova_link_vector_factory_reset);
+    for (int i = 0; i < 4; ++i) device.run();
+    assert(frCalls == 1 && device.commandResultsPending());
+    flova::link::Reader r(peer.lastFrame(0x12));
+    FlovaLinkId cmdId = {}, corrId = {};
+    char key[49] = {};
+    FlovaLinkValue v = {};
+    assert(r.expect(7) && r.id(cmdId) && cmdId.present &&
+           r.text(key) && !strcmp(key, "__flova.factory_reset") &&
+           r.expect(0) && r.scalar(v) &&
+           v.kind == FlovaLinkValueKind::Bool && v.data.boolean == true &&
+           r.expect(0) && r.id(corrId) && corrId.present && r.done());
+  }
 }

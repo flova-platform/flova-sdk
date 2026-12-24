@@ -25,6 +25,8 @@ class Device;
 template <typename T> class Datastream;
 template <typename T> class Setting;
 
+enum class CommandResultStatus : uint8_t { Unknown, Pending, Acknowledged, Rejected };
+
 class Device {
  public:
   typedef WriteResult (*FactoryResetHandler)(void* context,
@@ -75,6 +77,8 @@ class Device {
       slot.reply.reset();
       slot.retryAt = 0;
       slot.pending = false;
+      slot.flowControlled = false;
+      slot.status = CommandResultStatus::Unknown;
     }
     for (size_t i = 0; i < count_; ++i) stateAt(i).lastCloudRevision = 0;
     resetSessionState();
@@ -149,6 +153,13 @@ class Device {
     for (const auto& slot : outcomes_)
       if (slot.pending && !strcmp(slot.reply.commandId, commandId)) return true;
     return false;
+  }
+
+  CommandResultStatus commandResultStatus(const char* commandId) const {
+    if (!commandId || !*commandId) return CommandResultStatus::Unknown;
+    for (const auto& slot : outcomes_)
+      if (!strcmp(slot.reply.commandId, commandId)) return slot.status;
+    return CommandResultStatus::Unknown;
   }
 
   template <typename T> Datastream<T> datastream(const char* key);
@@ -329,6 +340,7 @@ class Device {
     uint64_t retryAt = 0;
     bool pending = false;
     bool flowControlled = false;
+    CommandResultStatus status = CommandResultStatus::Unknown;
   };
 
   Outcome* pendingResult(uint64_t id) {
@@ -415,6 +427,7 @@ class Device {
           else if (!link_.send(entry.reply)) {
             // A replay of a settled result only needs retrying if it never left.
             entry.pending = true;
+            entry.status = CommandResultStatus::Pending;
             entry.retryAt = now + 50;
           }
         }
@@ -427,6 +440,7 @@ class Device {
       return replyQueueFull(message);
     }
     slot->pending = true;
+    slot->status = CommandResultStatus::Pending;
     slot->reply.messageId = 0;  // Reserved while the application callback runs.
     Value::copy(slot->reply.commandId, message.commandId);
     if (message.datastreamId == FLOVA_FACTORY_RESET_DATASTREAM_ID) {
@@ -622,14 +636,19 @@ class Device {
     reply.resultStatus = accepted ? 0 : result.status == WriteStatus::Rejected ? 4 : 3;
     if (result.status == WriteStatus::NoChange) reply.resultStatus = 2;
     if (!request.datastreamId) Value::copy(reply.unresolvedKey, request.unresolvedKey);
+    else if (request.datastreamId == FLOVA_FACTORY_RESET_DATASTREAM_ID && accepted)
+      reply.value = Value::from(true);
     else if (state && state->hasValue) reply.value = readValue(*state);
   }
 
   void sendResult(Outcome& slot, uint64_t now) {
     slot.flowControlled = false;
-    // Allow five seconds for an ACK only after the transport accepts the
-    // result. A busy link has nothing to acknowledge. Retry the same ID.
-    slot.retryAt = now + 5000;
+    // Allow five seconds for an ACK (two seconds for factory reset so retries
+    // happen promptly) only after the transport accepts the result. A busy link
+    // has nothing to acknowledge. Retry the same ID.
+    const uint64_t ackWindow =
+        slot.reply.datastreamId == FLOVA_FACTORY_RESET_DATASTREAM_ID ? 2000 : 5000;
+    slot.retryAt = now + ackWindow;
     if (!link_.send(slot.reply)) slot.retryAt = now + 50;
   }
 
@@ -681,6 +700,7 @@ class Device {
     if (!messageId) return;
     if (auto* slot = pendingResult(messageId)) {
       slot->pending = false;
+      slot->status = rejected ? CommandResultStatus::Rejected : CommandResultStatus::Acknowledged;
       slot->retryAt = 0;
       if (rejected) ++diagnostics_.rejectedDeliveries;
       return;

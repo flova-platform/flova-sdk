@@ -138,14 +138,28 @@ class TestLink final : public FlovaClientLink {
   uint32_t failures = 0;
   bool memoryFailure = false, confirmed = false;
   uint32_t connectionFailures() const override { return failures; }
-  const char* connectionError() const override { return failures ? "link_dns_failed" : ""; }
+  const char* connectionError() const override {
+    if (customError) return customError;
+    return failures ? "link_dns_failed" : "";
+  }
+  const char* customError = nullptr;
+  uint64_t lastSentMessageId = 0;
+  void inject(const flova::Message& message) {
+    if (receiver_) receiver_(context_, message);
+  }
   bool resourceRecoveryRequired() const override { return memoryFailure; }
   bool heartbeatConfirmed() const override { return confirmed; }
   bool begin() override { return beginAllowed; }
   bool connected() const override { return online; }
   bool applicationPaused() const override { return maintenance || handshakePaused; }
   bool maintenanceActive() const override { return maintenance; }
-  bool send(const flova::Message&) override { return online && !maintenance; }
+  bool send(const flova::Message& message) override {
+    if (online && !maintenance) {
+      lastSentMessageId = message.messageId;
+      return true;
+    }
+    return false;
+  }
   void poll() override {}
   void setReceiver(flova::MessageReceiver receiver, void* context) override {
     receiver_ = receiver;
@@ -1089,6 +1103,113 @@ void verifyLifecycleRegressions() {
   testNow = savedNow;
 }
 
+void verifyFactoryResetConfirmation() {
+  const uint32_t savedNow = testNow;
+  auto makeResetCommand = [](const char* id) {
+    flova::Message req;
+    req.kind = flova::MessageKind::WriteRequest;
+    req.datastreamId = FLOVA_FACTORY_RESET_DATASTREAM_ID;
+    req.value = flova::Value::from(true);
+    flova::Value::copy(req.commandId, id);
+    return req;
+  };
+  // 1. Does NOT wipe after 5000ms without ack; wipes once Acknowledgement arrives.
+  {
+    testNow = 100;
+    TestStorage storage; seedRuntimeConfiguration(storage);
+    TestLink link; TestClock clock; TestLogger logger; TestEntropy entropy;
+    TestIdentity identity; TestNetwork network; TestTlsClock tlsClock;
+    TestProvisioning provisioning; TestHardware hardware;
+    network.online = tlsClock.clockReady = link.online = true;
+    FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
+                       clock, logger, entropy, hardware);
+    CHECK(client.begin(true));
+    for (unsigned i = 0; i < 64 && !client.runtimeReady(); ++i) client.run();
+    CHECK(client.runtimeReady());
+    link.inject(makeResetCommand("fr-ack-1"));
+    const uint64_t replyId = link.lastSentMessageId;
+    CHECK(replyId != 0);
+    testNow += 5500;
+    client.run();
+    CHECK(!client.restartRequired());
+    CHECK(storage.records.count("config") == 1);
+    flova::Message ack;
+    ack.kind = flova::MessageKind::Acknowledgement;
+    ack.messageId = replyId;
+    link.inject(ack);
+    client.run();
+    CHECK(client.restartRequired());
+    CHECK(client.restartReason() == FlovaRestartReason::FactoryReset);
+    CHECK(storage.records.empty());
+  }
+  // 2. Rejection aborts factoryResetPending_ without wiping storage or restarting.
+  {
+    testNow = 100;
+    TestStorage storage; seedRuntimeConfiguration(storage);
+    TestLink link; TestClock clock; TestLogger logger; TestEntropy entropy;
+    TestIdentity identity; TestNetwork network; TestTlsClock tlsClock;
+    TestProvisioning provisioning; TestHardware hardware;
+    network.online = tlsClock.clockReady = link.online = true;
+    FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
+                       clock, logger, entropy, hardware);
+    CHECK(client.begin(true));
+    for (unsigned i = 0; i < 64 && !client.runtimeReady(); ++i) client.run();
+    link.inject(makeResetCommand("fr-rej-1"));
+    const uint64_t replyId = link.lastSentMessageId;
+    CHECK(replyId != 0);
+    flova::Message rej;
+    rej.kind = flova::MessageKind::Rejection;
+    rej.messageId = replyId;
+    link.inject(rej);
+    client.run();
+    CHECK(!client.restartRequired());
+    CHECK(storage.records.count("config") == 1);
+    testNow += 65000;
+    client.run();
+    CHECK(!client.restartRequired());
+    CHECK(storage.records.count("config") == 1);
+  }
+  // 3. link_auth_rejected while waiting for ack triggers factoryReset().
+  {
+    testNow = 100;
+    TestStorage storage; seedRuntimeConfiguration(storage);
+    TestLink link; TestClock clock; TestLogger logger; TestEntropy entropy;
+    TestIdentity identity; TestNetwork network; TestTlsClock tlsClock;
+    TestProvisioning provisioning; TestHardware hardware;
+    network.online = tlsClock.clockReady = link.online = true;
+    FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
+                       clock, logger, entropy, hardware);
+    CHECK(client.begin(true));
+    for (unsigned i = 0; i < 64 && !client.runtimeReady(); ++i) client.run();
+    link.inject(makeResetCommand("fr-auth-rej-1"));
+    link.online = false;
+    link.customError = "link_auth_rejected";
+    client.run();
+    CHECK(client.restartRequired());
+    CHECK(client.restartReason() == FlovaRestartReason::FactoryReset);
+    CHECK(storage.records.empty());
+  }
+  // 4. 60000ms timeout without confirmation aborts cleanly without wiping.
+  {
+    testNow = 100;
+    TestStorage storage; seedRuntimeConfiguration(storage);
+    TestLink link; TestClock clock; TestLogger logger; TestEntropy entropy;
+    TestIdentity identity; TestNetwork network; TestTlsClock tlsClock;
+    TestProvisioning provisioning; TestHardware hardware;
+    network.online = tlsClock.clockReady = link.online = true;
+    FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
+                       clock, logger, entropy, hardware);
+    CHECK(client.begin(true));
+    for (unsigned i = 0; i < 64 && !client.runtimeReady(); ++i) client.run();
+    link.inject(makeResetCommand("fr-timeout-1"));
+    testNow += 60000;
+    client.run();
+    CHECK(!client.restartRequired());
+    CHECK(storage.records.count("config") == 1);
+  }
+  testNow = savedNow;
+}
+
 }  // namespace
 
 int main() {
@@ -1174,5 +1295,6 @@ int main() {
   if (!verifyBootstrapRecovery()) return 1;
   verifyNetworkSetup();
   verifyLifecycleRegressions();
+  verifyFactoryResetConfirmation();
   return 0;
 }
