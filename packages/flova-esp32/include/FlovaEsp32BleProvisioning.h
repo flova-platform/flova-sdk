@@ -145,11 +145,7 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
 
     wifi_prov_mgr_config_t config = {};
     config.scheme = wifi_prov_scheme_ble;
-#if FLOVA_ENABLE_BLE_CONTROL
-    config.scheme_event_handler = WIFI_PROV_SCHEME_BLE_EVENT_HANDLER_FREE_BT;
-#else
     config.scheme_event_handler = WIFI_PROV_SCHEME_BLE_EVENT_HANDLER_FREE_BTDM;
-#endif
     config.app_event_handler.event_cb = provisioningEvent;
     config.app_event_handler.user_data = this;
     if (wifi_prov_mgr_init(config) != ESP_OK) {
@@ -367,9 +363,7 @@ class FlovaEsp32BleProvisioning final : public FlovaProvisioningAdapter {
 
   void deinitManager() {
     wifi_prov_mgr_deinit();
-#if !FLOVA_ENABLE_BLE_CONTROL
     bleMemoryReleased_ = true;
-#endif
     managerInitialized_ = false;
     managerStarted_ = false;
   }

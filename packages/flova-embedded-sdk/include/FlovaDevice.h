@@ -122,12 +122,6 @@ class Device {
     if (refresh) storage_.refreshCapacity();
     return storage_.info();
   }
-  void bluetoothControls(DatastreamId (&ids)[4]) const {
-    size_t n = 0;
-    for (size_t i = 0; i < count_ && n < 4; ++i)
-      if (stateAt(i).bluetooth) ids[n++] = stateAt(i).id;
-    while (n < 4) ids[n++] = FLOVA_INVALID_DATASTREAM_ID;
-  }
   size_t datastreamCount() const { return count_; }
   uint16_t datastreamCapacity() const {
     return static_cast<uint16_t>(count_ > kMaxDatastreams ? count_ : kMaxDatastreams);
@@ -283,7 +277,6 @@ class Device {
     Mode mode : 2;
     Origin origin : 3;
     Quality quality : 2;
-    bool bluetooth : 1;
     bool narrowInt : 1;
     bool hasValue : 1;
     bool dirty : 1;
@@ -292,7 +285,6 @@ class Device {
           mode(Mode::State),
           origin(Origin::Unknown),
           quality(Quality::Stale),
-          bluetooth(false),
           narrowInt(false),
           hasValue(false),
           dirty(false) {}

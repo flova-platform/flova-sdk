@@ -1,5 +1,4 @@
 #define FLOVA_ENABLE_BLE_PROVISIONING 1
-#define FLOVA_ENABLE_BLE_CONTROL 1
 #include <Arduino.h>
 #define FLOVA_BLE_NAME "LED Light"  // Optional, up to 22 UTF-8 bytes.
 #include <FlovaEsp32Ble.h>

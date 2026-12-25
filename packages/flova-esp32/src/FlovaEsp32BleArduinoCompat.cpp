@@ -19,8 +19,6 @@ void ensureBleArduinoSupport() {}
 // This symbol is intentionally strong. The package object is pulled into an
 // application by ensureBleArduinoSupport() only when the BLE adapter is used,
 // so SoftAP-only ESP32 applications keep their existing memory behavior.
-#ifndef FLOVA_NIMBLE_CONTROL
 extern "C" bool btInUse() { return true; }
-#endif
 
 #endif  // ARDUINO_ARCH_ESP32

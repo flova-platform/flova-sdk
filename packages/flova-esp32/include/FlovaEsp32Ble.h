@@ -2,9 +2,6 @@
 
 #include <FlovaEsp32.h>
 #include <FlovaEsp32BleIdentity.h>
-#if FLOVA_ENABLE_BLE_CONTROL
-#include <FlovaEsp32LocalControl.h>
-#endif
 #if FLOVA_ENABLE_BLE_PROVISIONING
 #include <FlovaEsp32BleProvisioning.h>
 #if FLOVA_ENABLE_SOFTAP
@@ -45,7 +42,7 @@ class FlovaEsp32Ble final {
 #else
     (void)pairingLed;
     (void)allowEnrollment;
-    const bool initialized = managed_.resume(FLOVA_ENABLE_BLE_CONTROL != 0);
+    const bool initialized = managed_.resume();
 #endif
     if (!initialized) {
       FLOVA_SERIAL_PRINTLN_ERROR("[flova] Bluetooth identity initialization failed");
@@ -79,10 +76,6 @@ class FlovaEsp32Ble final {
     } else {
       restartPending_ = false;
     }
-#if FLOVA_ENABLE_BLE_CONTROL
-    client_.device().bluetoothControls(allowed_);
-    nearby_.run(*this);
-#endif
   }
   bool provisioning() const { return client_.provisioning(); }
   FlovaLifecycle lifecycle() const { return client_.lifecycle(); }
@@ -122,9 +115,6 @@ class FlovaEsp32Ble final {
   bool restartRequired() const { return client_.restartRequired(); }
   FlovaRestartReason restartReason() const { return client_.restartReason(); }
   bool startProvisioning() {
-#if FLOVA_ENABLE_BLE_CONTROL
-    nearby_.stop();
-#endif
     return client_.startProvisioning();
   }
   bool factoryReset() { return client_.factoryReset(); }
@@ -175,10 +165,6 @@ class FlovaEsp32Ble final {
   FlovaEsp32Identity identity_;
   ArduinoFlovaManualHardware hardware_;
   FlovaClient client_;
-#if FLOVA_ENABLE_BLE_CONTROL
-  DatastreamId allowed_[4] = {};
-  FlovaEsp32LocalControl nearby_{managed_.control, allowed_};
-#endif
   bool started_ = false;
   bool customRestart_ = false;
   bool restartPending_ = false;
