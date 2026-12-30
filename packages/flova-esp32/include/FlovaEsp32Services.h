@@ -177,7 +177,7 @@ class FlovaEsp32Identity final : public FlovaBoardIdentity {
   const char* firmwareTarget_;
 };
 
-// Minimal 5-byte deferred restart helper for builds without SoftAP recovery.
+// Deferred restart helper for builds without SoftAP recovery.
 class FlovaEsp32RestartTimer final {
  public:
   void requestRestart(uint32_t now) {

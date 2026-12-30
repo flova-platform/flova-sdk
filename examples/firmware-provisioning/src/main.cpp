@@ -22,7 +22,7 @@ ArduinoFlovaManualHardware hardware;
 FlovaProvisioningAdapter provisioning;
 FlovaEsp32ObservedNetwork network;
 ArduinoFlovaUtcBootstrap<WiFiUDP> tlsClock;
-FlovaEsp32Identity identity("custom_arduino_esp32");
+FlovaEsp32Identity identity(FLOVA_ESP32_DEFAULT_TARGET);
 FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
                    clock, logger, entropy, hardware);
 WebServer server(80);

@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "FlovaText.h"
+#include "FlovaUtf8.h"
 
 namespace flova {
 namespace detail {
@@ -15,31 +16,6 @@ inline size_t boundedLength(const char* value, size_t limit) {
   size_t length = 0;
   while (length < limit && value[length] != '\0') ++length;
   return length;
-}
-
-inline bool validUtf8(const char* data, size_t length) {
-  size_t i = 0;
-  while (i < length) {
-    const uint8_t c = static_cast<uint8_t>(data[i]);
-    if (c < 0x80) { ++i; continue; }
-    if (c >= 0xC2 && c <= 0xDF && i + 1 < length &&
-        (static_cast<uint8_t>(data[i + 1]) & 0xC0) == 0x80) { i += 2; continue; }
-    if (c >= 0xE0 && c <= 0xEF && i + 2 < length) {
-      const uint8_t c1 = static_cast<uint8_t>(data[i + 1]);
-      const uint8_t c2 = static_cast<uint8_t>(data[i + 2]);
-      if ((c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80 &&
-          !(c == 0xE0 && c1 < 0xA0) && !(c == 0xED && c1 >= 0xA0)) { i += 3; continue; }
-    }
-    if (c >= 0xF0 && c <= 0xF4 && i + 3 < length) {
-      const uint8_t c1 = static_cast<uint8_t>(data[i + 1]);
-      const uint8_t c2 = static_cast<uint8_t>(data[i + 2]);
-      const uint8_t c3 = static_cast<uint8_t>(data[i + 3]);
-      if ((c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80 && (c3 & 0xC0) == 0x80 &&
-          !(c == 0xF0 && c1 < 0x90) && !(c == 0xF4 && c1 >= 0x90)) { i += 4; continue; }
-    }
-    return false;
-  }
-  return true;
 }
 
 }  // namespace detail

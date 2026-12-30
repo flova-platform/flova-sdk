@@ -17,7 +17,6 @@
     <tr>
       <td colspan="2" align="center">
         <p>
-          <a href="README_FA.md">فارسی</a> ·
           <a href="https://docs.flova-cloud.xyz/en/docs/sdk/overview">Documentation</a> ·
           <a href="https://docs.flova-cloud.xyz/en/docs/sdk/first-sketch/">Tutorial</a> ·
           <a href="https://docs.flova-cloud.xyz/en/docs/sdk/install">Installation</a> ·
@@ -91,7 +90,7 @@ Create a writable Boolean datastream named `led` in your device template. This s
 #include <Arduino.h>
 #include <FlovaSDK.h>
 
-FlovaEsp32 device;
+FlovaDevice device;
 auto led = device.stream<bool>("led");
 
 void setup() {

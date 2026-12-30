@@ -1,11 +1,14 @@
 #pragma once
-#define FLOVA_BOARD_NAME "ESP32"
+#include <sdkconfig.h>
+
+#define FLOVA_BOARD_NAME CONFIG_IDF_TARGET
+
+// A firmware image for one SoC cannot boot on another. Preserve the classic
+// target and keep the hardware ID (which identifies the device) unchanged.
+#define FLOVA_ESP32_DEFAULT_TARGET "custom_arduino_" CONFIG_IDF_TARGET
 
 // Board defaults keep the portable runtime explicitly bounded for a standard
 // ESP32. An application may define any value before including a Flova header.
-#ifndef FLOVA_PROVISIONING_V1_FIELD_BYTES
-#define FLOVA_PROVISIONING_V1_FIELD_BYTES 96
-#endif
 #ifndef FLOVA_DATASTREAM_CAPACITY
 #define FLOVA_DATASTREAM_CAPACITY 64
 #endif

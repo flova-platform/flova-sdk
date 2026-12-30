@@ -226,6 +226,7 @@ static bool verifyRamCommands() {
   link.acknowledge(id);
   command.value = flova::Value::from(false);
   link.inject(command);
+  if (device.diagnostics().duplicateCommands != 1) return false;
   if (writes != before + 1 || link.lastResult.messageId != id || device.commandResultsPending()) return false;
   if (!relay.write(false).accepted() || link.stateSends != 1) return false;
   TestLink fresh;

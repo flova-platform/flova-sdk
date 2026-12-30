@@ -9,31 +9,13 @@
 #endif
 #endif
 
-#if defined(FLOVA_FIRMWARE_TARGET)
-#define FLOVA_ESP32_BLE_TARGET FLOVA_FIRMWARE_TARGET
-#else
-#define FLOVA_ESP32_BLE_TARGET "custom_arduino_esp32_ble"
-#endif
-
-#if defined(FLOVA_OTA_BOOT_LAYOUT_VERSION)
-#define FLOVA_ESP32_BLE_LAYOUT FLOVA_OTA_BOOT_LAYOUT_VERSION
-#else
-#define FLOVA_ESP32_BLE_LAYOUT "esp32-ab"
-#endif
-
 class FlovaEsp32Ble final {
  public:
   FlovaEsp32Ble()
       : linkPlatform_(), link_(linkPlatform_, entropy_),
-        identity_(FLOVA_ESP32_BLE_TARGET),
+        identity_(FLOVA_ESP32_DEFAULT_TARGET "_ble"),
         client_(link_, provisioning_, network_, tlsClock_, identity_, storage_,
-                clock_, logger_, entropy_, hardware_) {
-    client_.setFirmwareTarget(FLOVA_ESP32_BLE_TARGET);
-#if FLOVA_ENABLE_OTA
-    client_.setOtaProfile(FlovaOtaStrategy::Ab, FLOVA_ESP32_BLE_LAYOUT,
-                          linkPlatform_.otaRollbackCapable());
-#endif
-  }
+                clock_, logger_, entropy_, hardware_) {}
 
   // Optional first-claim policy runs on the BLE task; never block here.
   bool begin(int pairingLed = -1, bool (*allowEnrollment)() = nullptr) {
@@ -55,9 +37,6 @@ class FlovaEsp32Ble final {
     started_ = client_.begin(FLOVA_ENABLE_BLE_PROVISIONING != 0);
     return started_;
   }
-  bool logEvent(const char* code, const char* message = "") {
-    return client_.logEvent(code, message);
-  }
   void run() {
 #if FLOVA_ENABLE_BLE_PROVISIONING
     if (client_.provisioning()) managed_.poll();
@@ -67,70 +46,20 @@ class FlovaEsp32Ble final {
     client_.recoverManaged(network_);
     if (client_.restartRequired() && !customRestart_) {
       const uint32_t now = millis();
-      if (!restartPending_) {
-        restartPending_ = true;
-        restartRequestedAt_ = now;
-      } else if (static_cast<uint32_t>(now - restartRequestedAt_) >= 1000UL) {
-        ESP.restart();
-      }
+      restartTimer_.requestRestart(now);
+      restartTimer_.restartIfDue(now);
     } else {
-      restartPending_ = false;
+      restartTimer_.cancel();
     }
   }
-  bool provisioning() const { return client_.provisioning(); }
-  FlovaLifecycle lifecycle() const { return client_.lifecycle(); }
   using State = FlovaClient::State;
-  State state() const { return client_.state(); }
-  void onConnected(void (*fn)()) { client_.onConnected(fn); }
-  void onDisconnected(void (*fn)()) { client_.onDisconnected(fn); }
-  void onStateChange(void (*fn)(State)) { client_.onStateChange(fn); }
-  void onError(void (*fn)(const char*)) { client_.onError(fn); }
-  bool connected() const { return client_.connected(); }
-  const uint8_t* deviceUuid() const { return link_.deviceUuid(); }
-  bool networkConnected() const { return client_.networkConnected(); }
-  bool tlsReady() const { return client_.tlsReady(); }
-  bool runtimeReady() const { return client_.runtimeReady(); }
-  bool ready() const { return client_.ready(); }
-  FlovaPowerDownStatus prepareForPowerDown() {
-    return client_.prepareForPowerDown();
-  }
-  const char* lastError() const { return client_.lastError(); }
-  const flova::Diagnostics& diagnostics() const { return client_.diagnostics(); }
-  flova::Device& device() { return client_.device(); }
-  void status(FlovaStatusSnapshot& output) const { client_.status(output); }
-  void setStatusListener(FlovaStatusListener listener,
-                         void* context = nullptr) {
-    client_.setStatusListener(listener, context);
-  }
-  bool setFirmwareTarget(const char* target) { return client_.setFirmwareTarget(target); }
-  void enableOta(bool enabled = true) { client_.setOtaEnabled(enabled); }
-  void setOtaProfile(FlovaOtaStrategy strategy, const char* bootLayoutVersion,
-                     bool rollbackCapable = false) {
-    client_.setOtaProfile(strategy, bootLayoutVersion, rollbackCapable);
-  }
+  FLOVA_CLIENT_FACADE_COMMON_METHODS(client_)
   void setRestartHandler(FlovaRestartHandler handler, void* context = nullptr) {
     customRestart_ = handler != nullptr;
     client_.setRestartHandler(handler, context);
   }
-  bool restartRequired() const { return client_.restartRequired(); }
-  FlovaRestartReason restartReason() const { return client_.restartReason(); }
-  bool startProvisioning() {
-    return client_.startProvisioning();
-  }
+  bool startProvisioning() { return client_.startProvisioning(); }
   bool factoryReset() { return client_.factoryReset(); }
-
-  template <typename T>
-  flova::Datastream<T> datastream(const char* key) {
-    return client_.datastream<T>(key);
-  }
-  template <typename T>
-  flova::Datastream<T> stream(const char* key) {
-    return client_.datastream<T>(key);
-  }
-  template <typename T>
-  flova::Setting<T> setting(const char* key, const T& defaultValue) {
-    return client_.setting<T>(key, defaultValue);
-  }
 
  private:
   FlovaEsp32Entropy entropy_;
@@ -167,6 +96,5 @@ class FlovaEsp32Ble final {
   FlovaClient client_;
   bool started_ = false;
   bool customRestart_ = false;
-  bool restartPending_ = false;
-  uint32_t restartRequestedAt_ = 0;
+  FlovaEsp32RestartTimer restartTimer_;
 };

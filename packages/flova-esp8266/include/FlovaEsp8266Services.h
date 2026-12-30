@@ -50,7 +50,7 @@ class FlovaEsp8266Storage : public flova::Storage {
 
   size_t recordSize(const char* key) override {
     char path[36] = {}, backup[42] = {};
-    if (!mounted_ || !makePaths(key, path, sizeof(path), backup, sizeof(backup))) return 0;
+    if (!mounted_ || !makePaths(key, path, backup)) return 0;
     File file = LittleFS.open(path, "r");
     if (!file || file.size() == 0) {
       if (file) file.close();
@@ -66,7 +66,7 @@ class FlovaEsp8266Storage : public flova::Storage {
       setError("not_ready");
       return false;
     }
-    if (!makePaths(key, path, sizeof(path), backup, sizeof(backup)) ||
+    if (!makePaths(key, path, backup) ||
         !output || !size || size > kMaximumRecordBytes)
       return false;
     File file = openRecord(path, backup, size);
@@ -82,12 +82,7 @@ class FlovaEsp8266Storage : public flova::Storage {
       setError("not_ready");
       return false;
     }
-    const int nextLen = makePath(key, path, sizeof(path))
-                            ? FLOVA_FORMAT(next, sizeof(next), "%s.next", path) : -1;
-    const int backupLen = nextLen > 0
-                            ? FLOVA_FORMAT(backup, sizeof(backup), "%s.backup", path) : -1;
-    if (nextLen <= 0 || static_cast<size_t>(nextLen) >= sizeof(next) ||
-        backupLen <= 0 || static_cast<size_t>(backupLen) >= sizeof(backup) ||
+    if (!makePaths(key, path, backup, next) ||
         !value || !size || size > kMaximumRecordBytes) {
       setError("arguments");
       return false;
@@ -163,12 +158,7 @@ class FlovaEsp8266Storage : public flova::Storage {
       setError("not_ready");
       return false;
     }
-    const int nextLen = makePath(key, path, sizeof(path))
-                            ? FLOVA_FORMAT(next, sizeof(next), "%s.next", path) : -1;
-    const int backupLen = nextLen > 0
-                            ? FLOVA_FORMAT(backup, sizeof(backup), "%s.backup", path) : -1;
-    if (nextLen <= 0 || static_cast<size_t>(nextLen) >= sizeof(next) ||
-        backupLen <= 0 || static_cast<size_t>(backupLen) >= sizeof(backup)) {
+    if (!makePaths(key, path, backup, next)) {
       setError("arguments");
       return false;
     }
@@ -187,7 +177,7 @@ class FlovaEsp8266Storage : public flova::Storage {
     if (!mounted_) return false;
     // Remove one entry per directory scan so LittleFS metadata compaction
     // cannot skip entries during iteration, and avoid heap String churn.
-    for (unsigned attempt = 0; attempt < 64; ++attempt) {
+    for (;;) {
       char path[48] = {};
       bool found = false;
       {
@@ -204,7 +194,6 @@ class FlovaEsp8266Storage : public flova::Storage {
       if (!LittleFS.remove(path)) return false;
       yield();
     }
-    return false;
   }
 
   // Safe for diagnostics: this is an internal operation stage, never a path,
@@ -236,11 +225,17 @@ class FlovaEsp8266Storage : public flova::Storage {
   static const size_t kMaximumKeyBytes = 21;
   static const size_t kMaximumRecordBytes = 2048;
 
-  static bool makePaths(const char* key, char* path, size_t pathCapacity,
-                        char* backup, size_t backupCapacity) {
-    if (!makePath(key, path, pathCapacity)) return false;
-    const int written = FLOVA_FORMAT(backup, backupCapacity, "%s.backup", path);
-    return written > 0 && static_cast<size_t>(written) < backupCapacity;
+  static bool makePaths(const char* key, char (&path)[36], char (&backup)[42]) {
+    if (!makePath(key, path, sizeof(path))) return false;
+    const int written = FLOVA_FORMAT(backup, sizeof(backup), "%s.backup", path);
+    return written > 0 && static_cast<size_t>(written) < sizeof(backup);
+  }
+
+  static bool makePaths(const char* key, char (&path)[36], char (&backup)[42],
+                        char (&next)[40]) {
+    if (!makePaths(key, path, backup)) return false;
+    const int written = FLOVA_FORMAT(next, sizeof(next), "%s.next", path);
+    return written > 0 && static_cast<size_t>(written) < sizeof(next);
   }
 
   static File openRecord(const char* path, const char* backup, size_t size) {
@@ -269,7 +264,7 @@ class FlovaEsp8266Storage : public flova::Storage {
       const size_t count = size - offset < sizeof(chunk)
                                ? size - offset
                                : sizeof(chunk);
-      if (file.read(chunk, count) != count ||
+      if (file.read(chunk, count) != static_cast<int>(count) ||
           memcmp(chunk, expected + offset, count) != 0) {
         file.close();
         return false;
@@ -411,7 +406,7 @@ class FlovaEsp8266Identity final : public FlovaBoardIdentity {
   const char* firmwareTarget_;
 };
 
-// Minimal 5-byte deferred restart helper for builds without SoftAP recovery.
+// Deferred restart helper for builds without SoftAP recovery.
 class FlovaEsp8266RestartTimer final {
  public:
   void requestRestart(uint32_t now) {

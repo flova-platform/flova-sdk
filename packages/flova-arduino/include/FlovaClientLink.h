@@ -53,6 +53,8 @@ inline bool fromLinkValue(Value& output, const FlovaLinkValue& value) {
 
 class FlovaClientLink : public flova::Link {
  public:
+  // Borrowed 16-byte UUID, when the transport exposes its configured identity.
+  virtual const uint8_t* deviceUuid() const { return nullptr; }
   virtual void setHandshakeHandlers(bool (*)(void*), bool (*)(void*), void*) {}
   virtual bool configure(const char* url, const char* deviceId,
                          const char* secret) = 0;

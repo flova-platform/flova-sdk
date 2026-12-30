@@ -32,6 +32,7 @@ fi
 
 forbid "custom SDK facades must not register application pins" \
   -n 'digitalOutput\(' \
+  packages/flova-arduino/include/FlovaManagedWifi.h \
   packages/flova-esp32/include/FlovaEsp32.h \
   packages/flova-esp32/include/FlovaEsp32Ble.h \
   packages/flova-esp8266/include/FlovaEsp8266.h

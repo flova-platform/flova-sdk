@@ -29,7 +29,7 @@ const uint32_t DISPLAY_INTERVAL_MS = 500;
 const uint32_t REPORT_INTERVAL_MS = 10000;
 
 Adafruit_ST7789 display(TFT_CS, TFT_DC, TFT_RST);
-FlovaEsp8266 client;
+FlovaDevice client;
 
 // These names match the template parameters. The calibration values come from
 // the current bench sensor: wet in water is about 270-280 and dry in air is

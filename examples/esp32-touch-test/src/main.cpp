@@ -8,7 +8,7 @@ const uint8_t LED_PIN = 2;
 const uint32_t DEBOUNCE_MS = 60;
 
 
-FlovaEsp32 device;
+FlovaDevice device;
 auto led = FLOVA_DATASTREAM(device, bool, "LED");
 auto touch = FLOVA_DATASTREAM(device, bool, "TOUCH_SENSOR");
 

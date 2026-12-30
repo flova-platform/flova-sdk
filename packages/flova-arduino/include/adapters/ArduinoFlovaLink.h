@@ -17,14 +17,14 @@ class ArduinoFlovaLink : public FlovaClientLink {
   ArduinoFlovaLink(FlovaArduinoPlatform& platform, FlovaEntropySource& entropy)
       : platform_(platform), transport_(platform, entropy), messageNonce_(readNonce(entropy)) {}
 
-  const uint8_t* deviceUuid() const { return transport_.deviceUuid(); }
+  const uint8_t* deviceUuid() const override { return transport_.deviceUuid(); }
 
-  bool configure(const char* url, const char* deviceId, const char* secret) {
+  bool configure(const char* url, const char* deviceId, const char* secret) override {
     return transport_.setIdentity(deviceId, secret) && transport_.configure(url);
   }
 
   bool beginBootstrap(const char* url, const char* token, const char* hardwareId,
-                       const char* firmwareTarget, const char* secret) {
+                       const char* firmwareTarget, const char* secret) override {
     if (!transport_.configure(url)) return false;
     if (!ensureTransport()) return false;
     ++connectionAttempts_;
@@ -33,7 +33,7 @@ class ArduinoFlovaLink : public FlovaClientLink {
     });
   }
 
-  void pollBootstrap() { pollSession(); }
+  void pollBootstrap() override { pollSession(); }
   bool applicationPaused() const override { return maintenance_ || handshakePaused_; }
   bool maintenanceActive() const override { return maintenance_; }
   void setHandshakeHandlers(bool (*enter)(void*), bool (*leave)(void*), void* context) override {
@@ -52,14 +52,14 @@ class ArduinoFlovaLink : public FlovaClientLink {
   void endMaintenance() override { maintenance_ = false; }
   bool maintenanceFailed() const override { return transport_.drainFailed(); }
 
-  bool takeBootstrapCommitted(FlovaLinkBootstrapCommitted& output) {
+  bool takeBootstrapCommitted(FlovaLinkBootstrapCommitted& output) override {
     if (!bootstrapCommittedPending_) return false;
     output = pendingRecords_->bootstrapCommitted_;
     bootstrapCommittedPending_ = false;
     return true;
   }
 
-  bool takeBootstrapError(char* output, size_t capacity) {
+  bool takeBootstrapError(char* output, size_t capacity) override {
     return transport_.takeBootstrapError(output, capacity);
   }
 
@@ -111,6 +111,12 @@ class ArduinoFlovaLink : public FlovaClientLink {
   }
 
   bool publishOtaReport(const FlovaLinkOtaReport& report) override {
+    // While awaiting acceptance the runtime pauses inbound dispatch. Keep
+    // draining an earlier partial write without processing another command.
+    if (platform_.linkWriteBusy() && !platform_.serviceLinkWrite()) {
+      transport_.failConnection("link_transport_write_failed");
+      return false;
+    }
     return transport_.publishOtaReport(report);
   }
 
@@ -169,7 +175,7 @@ class ArduinoFlovaLink : public FlovaClientLink {
     return resourceUnavailable_ || transport_.resourceRecoveryRequired();
   }
 
-  void disconnect() {
+  void disconnect() override {
     transport_.disconnect();
     finishSession();
   }
@@ -183,7 +189,7 @@ class ArduinoFlovaLink : public FlovaClientLink {
   }
 
   bool connected() const override {
-    return const_cast<ArduinoDeviceLink&>(transport_).connected();
+    return transport_.connected();
   }
 
   bool acceptsText(const flova::Text& text, size_t keyLength, uint32_t revision) const override {
@@ -426,12 +432,10 @@ class ArduinoFlovaLink : public FlovaClientLink {
   bool ensureTransport() {
     resourceUnavailable_ = false;
     transport_.setCallbackContext(receive, this);
-    configured_ = transport_.begin();
-    if (configured_ && !platform_.beginLink()) {
-      resourceUnavailable_ = platform_.resourceRecoveryRequired();
-      configured_ = false;
-    }
-    return configured_;
+    if (!transport_.begin()) return false;
+    if (platform_.beginLink()) return true;
+    resourceUnavailable_ = platform_.resourceRecoveryRequired();
+    return false;
   }
 
   static bool parseId(const char* text, FlovaLinkId& output) {
@@ -465,10 +469,6 @@ class ArduinoFlovaLink : public FlovaClientLink {
         return value.text.valid();
     }
     return false;
-  }
-
-  static bool fromLinkValue(flova::Value& output, const FlovaLinkValue& value) {
-    return flova::detail::fromLinkValue(output, value);
   }
 
   static void idText(char* output, size_t capacity, const FlovaLinkId& id) {
@@ -550,7 +550,7 @@ class ArduinoFlovaLink : public FlovaClientLink {
       idText(message.correlationId, sizeof(message.correlationId), inbound.body.command.correlationId);
       if (!message.datastreamId)
         flova::Value::copy(message.unresolvedKey, inbound.body.command.unresolvedKey);
-      else if (!fromLinkValue(message.value, inbound.body.command.value)) return;
+      else if (!flova::detail::fromLinkValue(message.value, inbound.body.command.value)) return;
     } else if (inbound.type == FlovaLinkMessageType::TimeResponse) {
       if (inbound.body.timeResponse.requestId != pendingTimeRequestId_) return;
       message.kind = flova::MessageKind::TimeResponse;
@@ -590,7 +590,6 @@ class ArduinoFlovaLink : public FlovaClientLink {
   char otaBootLayoutVersion_[FLOVA_LINK_OTA_TARGET_BYTES] = "legacy";
   char pendingTimeCommandId_[sizeof("time-4294967295")] = {};
   FlovaOtaStrategy otaStrategy_ = FlovaOtaStrategy::None;
-  bool configured_ = false;
   bool bootstrapCommittedPending_ = false;
   bool otaPending_ = false;
   bool resourceUnavailable_ = false;

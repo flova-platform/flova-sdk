@@ -50,5 +50,17 @@ int main() {
   heap.dramMaxBlock = 4096 + kTlsDramBlockReserveBytes;
   assert(tlsResourceStatusFor(heap, TlsUse::Ota, 2048, 512, 3408, 3064,
                               true) == TlsResourceStatus::Ready);
+  // A custom transmit buffer can be the largest contiguous allocation.
+  heap.dramFree = boundedDram + boundedInput + 16384 + kBearSslOutputOverheadBytes;
+  heap.dramMaxBlock = 16384 + kBearSslOutputOverheadBytes - 1;
+  assert(tlsResourceStatusFor(heap, TlsUse::Link, 2048, 16384, 3408, 3064,
+                              false) == TlsResourceStatus::InsufficientMemory);
+  ++heap.dramMaxBlock;
+  assert(tlsResourceStatusFor(heap, TlsUse::Link, 2048, 16384, 3408, 3064,
+                              false) == TlsResourceStatus::Ready);
+  // BearSSL clamps both buffers to at least 512 bytes.
+  heap.dramFree = boundedDram + boundedInput + output - 1;
+  assert(tlsResourceStatusFor(heap, TlsUse::Link, 2048, 128, 3408, 3064,
+                              false) == TlsResourceStatus::InsufficientMemory);
   return 0;
 }

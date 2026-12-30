@@ -5,7 +5,7 @@
 // Create a writable Boolean stream named "led" in your Flova template.
 // ESP32: connect an LED with a resistor to GPIO2. ESP8266: built-in active-low LED.
 constexpr uint8_t LED_PIN = LED_BUILTIN;
-FlovaEsp8266 device;
+FlovaDevice device;
 auto led = FLOVA_DATASTREAM(device, bool, "led");
 
 void setup() {

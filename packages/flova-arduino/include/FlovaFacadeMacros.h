@@ -32,6 +32,7 @@
   bool provisioning() const { return (target).provisioning(); }                    \
   bool networkConnected() const { return (target).networkConnected(); }            \
   bool tlsReady() const { return (target).tlsReady(); }                            \
+  const uint8_t* deviceUuid() const { return (target).deviceUuid(); }              \
   bool connected() const { return (target).connected(); }                          \
   bool runtimeReady() const { return (target).runtimeReady(); }                    \
   bool ready() const { return (target).ready(); }                                  \
@@ -50,6 +51,6 @@
   }                                                                                \
   void enableOta(bool enabled = true) { (target).setOtaEnabled(enabled); }         \
   void setOtaProfile(FlovaOtaStrategy strategy, const char* bootLayoutVersion,     \
-                     bool rollbackCapable) {                                       \
+                     bool rollbackCapable = false) {                               \
     (target).setOtaProfile(strategy, bootLayoutVersion, rollbackCapable);          \
   }

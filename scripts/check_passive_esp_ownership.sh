@@ -18,7 +18,7 @@ forbid() {
   fi
 }
 
-paths="packages/flova-esp32/include/FlovaEsp32.h packages/flova-esp8266/include/FlovaEsp8266.h"
+paths="packages/flova-arduino/include/FlovaManagedWifi.h packages/flova-esp32/include/FlovaEsp32.h packages/flova-esp8266/include/FlovaEsp8266.h"
 pattern='WiFi\.(begin|mode|disconnect|softAP)|server\.(begin|stop)|ESP\.(restart|reboot)|\b(configTime|pinMode|digitalWrite|analogWrite)[[:space:]]*\('
 
 forbid "board facades must delegate network, server, GPIO, clock, and restart work to their services" \
@@ -44,8 +44,7 @@ if [ "$storage_starts" -ne 1 ]; then
   exit 1
 fi
 
-storage_wrappers="packages/flova-esp32/include/FlovaEsp32.h packages/flova-esp8266/include/FlovaEsp8266.h"
 forbid "board facades must delegate private storage startup to FlovaClient" \
-  -n -e 'storage_\.begin\(\)|beginStorage\(' $storage_wrappers
+  -n -e 'storage_\.begin\(\)|beginStorage\(' $paths
 
 echo "ESP service-ownership checks passed"

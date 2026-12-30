@@ -42,6 +42,8 @@ class FlovaArduinoPlatform {
   virtual const char* linkError() const { return "link_open_failed"; }
   virtual bool resourceRecoveryRequired() const { return false; }
   virtual bool linkWriteBusy() const { return false; }
+  // The encoder keeps this frame alive and unchanged until linkWriteBusy()
+  // clears or closeLink() returns. Cooperative transports may borrow it.
   virtual bool submitLinkWrite(const uint8_t* data, size_t length) = 0;
   virtual bool serviceLinkWrite() { return true; }
   virtual uint32_t otaMaxImageBytes() const { return 0; }

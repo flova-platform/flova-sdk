@@ -1,8 +1,34 @@
 #include <Arduino.h>
-#include <FlovaDevice.h>
+#include <FlovaSDK.h>
 #include <FlovaWifiProvisioning.h>
 #include <unity.h>
 #include <memory>
+#include <type_traits>
+#include <utility>
+
+#if defined(ARDUINO_ARCH_ESP8266)
+using Board = FlovaEsp8266;
+using BoardWithLink = FlovaEsp8266WithLink;
+#else
+using Board = FlovaEsp32;
+using BoardWithLink = FlovaEsp32WithLink;
+#endif
+
+static_assert(std::is_same<FlovaDevice, Board>::value, "wrong default Wi-Fi facade");
+static_assert(std::is_same<FlovaDeviceWithLink, BoardWithLink>::value, "wrong custom link facade");
+
+// Compile the same public API checks on both toolchains, without a radio.
+template <typename Client>
+struct WifiApi {
+  static_assert(std::is_same<decltype(std::declval<const Client&>().deviceUuid()),
+                             const uint8_t*>::value, "missing device UUID");
+  static_assert(std::is_same<decltype(std::declval<Client&>().startWifiSetup()),
+                             bool>::value, "missing Wi-Fi recovery");
+  static_assert(std::is_same<decltype(std::declval<Client&>().enableOta()),
+                             void>::value, "missing OTA switch");
+};
+template struct WifiApi<Board>;
+template struct WifiApi<BoardWithLink>;
 
 class TestLink final : public flova::Link {
  public:

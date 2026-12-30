@@ -395,6 +395,29 @@ static bool verifyProlongedFailure() {
 
 int main() {
   Entropy entropy;
+  {
+    TlsPeer peer;
+    ArduinoFlovaLink link(peer, entropy);
+    assert(link.configure("tls://device.example:9444", "00112233-4455-6677-8899-aabbccddeeff",
+                          "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") && link.begin());
+    link.setConnectionAllowed(true);
+    link.poll();
+    link.poll();
+    peer.sendFrame(0, flova_link_vector_auth_ok);
+    link.poll();
+    assert(link.connected());
+    // While accepting OTA the client does not poll application frames.
+    // A partially written previous frame still needs cooperative progress.
+    peer.writeTicks = 2;
+    FlovaLinkOtaReport report = {};
+    report.messageId = 42;
+    report.installId.present = true;
+    report.status = FlovaLinkResultStatus::Accepted;
+    strcpy(report.errorCode, "ok");
+    assert(!link.publishOtaReport(report));
+    assert(link.publishOtaReport(report));
+    assert(peer.lastFrame(0x14).messageId == 42);
+  }
   assert(verifyProlongedFailure());
   assert(verifyStationRetry());
   assert(verifyAllocationRecovery(entropy));

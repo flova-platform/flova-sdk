@@ -4,7 +4,6 @@
 
 #if FLOVA_ENABLE_OTA
 #include <FlovaEsp8266OtaWriter.h>
-
 #endif
 #include <FlovaEsp8266FlashLog.h>
 #include <FlovaFlashLog.h>
@@ -20,6 +19,8 @@
 #include <new>
 
 #include <FlovaArduinoPlatform.h>
+#include <FlovaTlsRoots.h>
+#include <FlovaLinkCodec.h>
 #include <FlovaLinkParsing.h>
 #include <FlovaOtaTimeout.h>
 #include <FlovaEsp8266TlsProfile.h>
@@ -117,7 +118,8 @@ class FlovaEsp8266Platform final : public FlovaArduinoPlatform {
   }
 
   void closeLink() override {
-    clearWrite();
+    writeData_ = nullptr;
+    writeRemaining_ = 0;
     releaseClient();
     opening_ = false;
     open_ = false;
@@ -136,15 +138,14 @@ class FlovaEsp8266Platform final : public FlovaArduinoPlatform {
 #endif
   const char* linkError() const override { return linkError_; }
   bool linkWriteBusy() const override {
-    return writeOffset_ < writeLength_;
+    return writeRemaining_ != 0;
   }
 
   bool submitLinkWrite(const uint8_t* data, size_t length) override {
-    if (linkWriteBusy() || !data || !length || length > sizeof(writeData_) ||
-        (!client_ || !client_->connected())) return false;
-    memcpy(writeData_, data, length);
-    writeLength_ = length;
-    writeOffset_ = 0;
+    if (linkWriteBusy() || !data || !length || length > flova::link::kMaximumFrameBytes ||
+        !connected()) return false;
+    writeData_ = data;
+    writeRemaining_ = length;
     return true;
   }
 
@@ -154,10 +155,10 @@ class FlovaEsp8266Platform final : public FlovaArduinoPlatform {
     // Stock BearSSL::write() already flushes each TLS fragment. A second TCP
     // flush here only adds another peer-ACK wait; application delivery is
     // tracked by Link ACKs, not by waiting synchronously for TCP ACKs.
-    const size_t written = client_->write(writeData_ + writeOffset_,
-                                         writeLength_ - writeOffset_);
-    if (!written) return false;
-    writeOffset_ += written;
+    const size_t written = client_->write(writeData_, writeRemaining_);
+    if (!written || written > writeRemaining_) return false;
+    writeRemaining_ -= written;
+    writeData_ = writeRemaining_ ? writeData_ + written : nullptr;
     return true;
   }
 
@@ -195,9 +196,7 @@ class FlovaEsp8266Platform final : public FlovaArduinoPlatform {
     if (!http.begin(client, offer.url))
       return flova::OtaInstallResult::DownloadFailed;
     http.setTimeout(flova::kHttpsTimeoutMs);
-    int status = 0;
-    // OTA uses the same stock DRAM allocator as Device Link.
-    status = http.GET();
+    const int status = http.GET();
     if (status != HTTP_CODE_OK || static_cast<uint32_t>(http.getSize()) != offer.sizeBytes) {
       http.end();
       return flova::OtaInstallResult::DownloadFailed;
@@ -230,18 +229,18 @@ class FlovaEsp8266Platform final : public FlovaArduinoPlatform {
       }
       const size_t available = static_cast<size_t>(avail);
       const size_t remaining = offer.sizeBytes - written;
-      const size_t count = stream->readBytes(writeData_, min(remaining, min(available, sizeof(writeData_))));
+      const size_t count = stream->readBytes(otaBuffer_, min(remaining, min(available, sizeof(otaBuffer_))));
       if (!count) {
         writer.abort();
         http.end();
         return flova::OtaInstallResult::DownloadFailed;
       }
-      if (!writer.write(writeData_, count)) {
+      if (!writer.write(otaBuffer_, count)) {
         writer.abort();
         http.end();
         return flova::OtaInstallResult::FlashFailed;
       }
-      br_sha256_update(&hash, writeData_, count);
+      br_sha256_update(&hash, otaBuffer_, count);
       written += count;
       lastProgressAt = millis();
     }
@@ -278,20 +277,17 @@ class FlovaEsp8266Platform final : public FlovaArduinoPlatform {
     FlovaEsp8266Platform& owner;
     ~ClientRelease() { owner.releaseClient(); }
   };
-  void clearWrite() {
-    writeLength_ = 0;
-    writeOffset_ = 0;
-  }
-
   BearSSL::WiFiClientSecure* client_ = nullptr;
   BearSSL::X509List* trustAnchors_ = nullptr;
   bool open_ = false;
   bool opening_ = false;
   char linkHost_[128] = {};
   uint16_t linkPort_ = 0;
-  uint8_t writeData_[512] = {};
-  size_t writeLength_ = 0;
-  size_t writeOffset_ = 0;
+  const uint8_t* writeData_ = nullptr;
+  size_t writeRemaining_ = 0;
+#if FLOVA_ENABLE_OTA
+  uint8_t otaBuffer_[512];
+#endif
   bool resourceUnavailable_ = false;
   const char* linkError_ = "link_open_failed";
 };

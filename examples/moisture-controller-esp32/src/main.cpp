@@ -17,7 +17,7 @@ const uint32_t SENSOR_INTERVAL_MS = 250;
 const uint32_t LOG_INTERVAL_MS = 1000;
 const uint32_t REPORT_INTERVAL_MS = 10000;
 
-FlovaEsp32 client;
+FlovaDevice client;
 
 auto dryCalibration = FLOVA_SETTING(client, int64_t, "dry_adc", 3000);
 auto wetCalibration = FLOVA_SETTING(client, int64_t, "wet_adc", 1200);

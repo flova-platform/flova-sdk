@@ -7,8 +7,7 @@ const uint8_t TOUCH_PIN = D1;
 const uint8_t LED_PIN = D2;
 const uint32_t DEBOUNCE_MS = 60;
 
-
-FlovaEsp8266 device;
+FlovaDevice device;
 auto led = FLOVA_DATASTREAM(device, bool, "LED");
 auto touch = FLOVA_DATASTREAM(device, bool, "TOUCH_SENSOR");
 
@@ -40,10 +39,6 @@ void setup() {
   pinMode(TOUCH_PIN, INPUT);
   pinMode(LED_PIN, OUTPUT);
   FLOVA_ON_WRITE(led, writeLed);
-
-  device.setFirmwareTarget("esp8266-touch-test-ota");
-  device.enableOta(true);
-  device.setOtaProfile(FlovaOtaStrategy::Ab, "esp8266-staged-copy", false);
 
   if (!device.begin()) Serial.println("[flova] startup failed");
 }

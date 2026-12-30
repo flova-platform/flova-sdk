@@ -18,9 +18,6 @@
 // Board defaults keep the portable runtime explicitly bounded for ESP8266
 // heap constraints. An application may define any value before including a
 // Flova header.
-#ifndef FLOVA_PROVISIONING_V1_FIELD_BYTES
-#define FLOVA_PROVISIONING_V1_FIELD_BYTES 48
-#endif
 #ifndef FLOVA_DATASTREAM_CAPACITY
 #define FLOVA_DATASTREAM_CAPACITY 4
 #endif

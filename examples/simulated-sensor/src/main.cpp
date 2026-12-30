@@ -2,7 +2,7 @@
 #include <Arduino.h>
 #include <FlovaSDK.h>
 
-FlovaEsp32 device;
+FlovaDevice device;
 // Match this exact float telemetry key and °C unit in the device template.
 auto temperature = FLOVA_DATASTREAM(device, float, "temperature");
 

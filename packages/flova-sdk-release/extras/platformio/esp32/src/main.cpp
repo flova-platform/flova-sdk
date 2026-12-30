@@ -5,7 +5,7 @@
 // Create a writable Boolean stream named "led" in your Flova template.
 // Connect an active-high LED to GPIO2 through a resistor.
 constexpr uint8_t LED_PIN = 2;
-FlovaEsp32 device;
+FlovaDevice device;
 auto led = device.stream<bool>("led");
 
 void setup() {

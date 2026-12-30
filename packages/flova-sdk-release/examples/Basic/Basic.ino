@@ -7,12 +7,12 @@
 #if defined(ARDUINO_ARCH_ESP32)
 constexpr uint8_t LED_PIN = 2;
 constexpr uint8_t LED_ON = HIGH, LED_OFF = LOW;
-FlovaEsp32 device;
 #else
 constexpr uint8_t LED_PIN = LED_BUILTIN;
 constexpr uint8_t LED_ON = LOW, LED_OFF = HIGH;
-FlovaEsp8266 device;
 #endif
+
+FlovaDevice device;
 auto led = device.stream<bool>("led");
 
 void setup() {

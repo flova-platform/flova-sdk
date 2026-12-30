@@ -43,6 +43,11 @@ for index, folder in enumerate(folders, start=len(environments)):
     if index % args.shards == args.shard:
         subprocess.run(['pio', 'run', '--project-dir', str(root / 'examples' / folder)], check=True)
 
+# The workflow compiles the base tests; shard their ESP32 variants here.
+variants = [section[4:] for section in config if config[section].get('extends') == 'env:test-esp32']
+for test in variants[args.shard::args.shards]:
+    subprocess.run(['pio', 'test', '-e', test, '--without-uploading', '--without-testing'], cwd=root, check=True)
+
 # Check the binaries on the runner that built them.
 for target in ['esp32-touch-test-ble', 'esp8266-touch-test-ota']:
     if target in selected:

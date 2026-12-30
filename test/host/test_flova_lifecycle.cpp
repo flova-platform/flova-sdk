@@ -1,3 +1,4 @@
+#define FLOVA_FIRMWARE_TARGET "build-target"
 #define F(value) value
 #define print println
 #include <FlovaArduino.h>
@@ -144,6 +145,10 @@ class TestLink final : public FlovaClientLink {
   }
   const char* customError = nullptr;
   uint64_t lastSentMessageId = 0;
+  std::vector<uint64_t> sentStates;
+  uint8_t uuid[16] = {42};
+  const uint8_t* deviceUuid() const override { return uuid; }
+  std::string bootstrapTarget, heartbeatTarget;
   void inject(const flova::Message& message) {
     if (receiver_) receiver_(context_, message);
   }
@@ -156,6 +161,8 @@ class TestLink final : public FlovaClientLink {
   bool send(const flova::Message& message) override {
     if (online && !maintenance) {
       lastSentMessageId = message.messageId;
+      if (message.kind == flova::MessageKind::StateUpdate)
+        sentStates.push_back(message.messageId);
       return true;
     }
     return false;
@@ -169,8 +176,11 @@ class TestLink final : public FlovaClientLink {
   bool callbacksDetached() const { return !receiver_ && !context_ && !hasKeys; }
   uint32_t messageNonce() const override { return 1; }
   bool configure(const char*, const char*, const char*) override { return true; }
-  bool beginBootstrap(const char*, const char*, const char*, const char*,
-                      const char*) override { return true; }
+  bool beginBootstrap(const char*, const char*, const char*, const char* target,
+                      const char*) override {
+    bootstrapTarget = target;
+    return true;
+  }
   void pollBootstrap() override {}
   bool identityReady = false;
   bool takeBootstrapCommitted(FlovaLinkBootstrapCommitted& committed) override {
@@ -194,7 +204,10 @@ class TestLink final : public FlovaClientLink {
     settings = handler;
     owner = context;
   }
-  bool publishHeartbeat(const FlovaLinkHeartbeat&) override { return true; }
+  bool publishHeartbeat(const FlovaLinkHeartbeat& heartbeat) override {
+    heartbeatTarget = heartbeat.firmwareTarget;
+    return true;
+  }
   bool lifecycleLogsSupported() const override { return logSupport; }
   bool publishLifecycle(const FlovaLinkLifecycleReport& report) override {
     logReports.push_back(report);
@@ -514,6 +527,15 @@ void verifyLiveSettings() {
   const uint8_t single[] = {1, 1, 4, 3, 'd', 'r', 'y', 1, 20, 6};
   CHECK(link.settings(link.owner, {0x31, 6, single, sizeof(single)}) == FlovaSettingsResult::Applied);
   CHECK(dry.value() == 10);
+
+  // A damaged checksum must leave the registered default intact on reboot.
+  CHECK(storage.recordSize("settings") > 0);
+  storage.records["settings"].back() ^= 1;
+  TestLink freshLink;
+  FlovaClient corrupt(freshLink, provisioning, network, tlsClock, identity, storage,
+                      clock, logger, entropy, hardware);
+  auto fallback = corrupt.setting<int64_t>("dry", 7);
+  CHECK(corrupt.begin() && fallback.value() == 7);
 }
 
 void verifyManagedStreams() {
@@ -538,10 +560,37 @@ void verifyManagedStreams() {
   CHECK(device.write(flova::kMaxDatastreams + 1, flova::Value::from(int64_t(48))).accepted());
   CHECK(first.value() && extra.value() == 48 && device.datastream<int64_t>("extra").value() == 48);
   CHECK(!device.datastream<bool>("late_overflow").valid());
+  // Start in the last partial page, then retry across the wrap to the
+  // static reserve and the first overflow page.
+  const uint32_t savedNow = testNow;
+  auto last = device.stream<bool>("more9");
+  auto middle = device.stream<bool>("more5");
+  CHECK(last.report(true).accepted() && middle.report(true).accepted());
+  CHECK(link.sentStates.size() == 4);
+  testNow += 5000;
+  device.run();
+  CHECK(link.sentStates.size() == 8);
+  CHECK(link.sentStates[4] == link.sentStates[2]);
+  CHECK(link.sentStates[5] == link.sentStates[0]);
+  CHECK(link.sentStates[6] == link.sentStates[1]);
+  CHECK(link.sentStates[7] == link.sentStates[3]);
+  flova::Message ack;
+  ack.kind = flova::MessageKind::Acknowledgement;
+  for (uint64_t id : link.sentStates) {
+    ack.messageId = id;
+    link.inject(ack);
+  }
+  CHECK(!first.snapshot().dirty && !extra.snapshot().dirty);
+  CHECK(!last.snapshot().dirty && !middle.snapshot().dirty);
+  testNow += 5000;
+  device.run();
+  CHECK(link.sentStates.size() == 8);
+  CHECK(extra.report(49).accepted());
   device.run();
   link.online = false;
   device.run();
   CHECK(!extra.snapshot().dirty && !first.snapshot().dirty);
+  testNow = savedNow;
 }
 
 void verifyLinkReuse() {
@@ -575,20 +624,59 @@ void verifyCredentialOnlyBoot() {
     FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
                        clock, logger, entropy, hardware);
     CHECK(client.begin(true));
+    CHECK(!client.deviceUuid());
     CHECK(client.provision(flova::ProvisioningHandoff("tls://device.test", "token")) ==
           FlovaProvisioningResponse::Accepted);
     client.run();
     client.run();
+    CHECK(link.bootstrapTarget == FLOVA_FIRMWARE_TARGET);
     link.identityReady = true;
     client.run();
     CHECK(client.lifecycle() == FlovaLifecycle::Runtime);
+    CHECK(client.deviceUuid() == link.uuid);
+    link.online = true;
+    client.run();
+    CHECK(link.heartbeatTarget == FLOVA_FIRMWARE_TARGET);
     CHECK(!storage.records.count("prov_pending"));
     CHECK(storage.records.count("config") == 1);
   }
   FlovaClient reboot(link, provisioning, network, tlsClock, identity, storage,
                      clock, logger, entropy, hardware);
+  CHECK(reboot.setFirmwareTarget("explicit-target"));
   CHECK(reboot.begin(false));
   CHECK(reboot.lifecycle() == FlovaLifecycle::Runtime);
+  reboot.run();
+  CHECK(link.heartbeatTarget == "explicit-target");
+  CHECK(reboot.startProvisioning());
+  CHECK(!reboot.deviceUuid());
+}
+
+void verifyPendingClaimMemoryFailure() {
+  TestStorage storage; TestLink link; TestClock clock; TestLogger logger; TestEntropy entropy;
+  TestIdentity identity; TestNetwork network; TestTlsClock tlsClock;
+  TestProvisioning provisioning; TestHardware hardware;
+  {
+    FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
+                       clock, logger, entropy, hardware);
+    CHECK(client.begin(true));
+    CHECK(provisioning.submit(storage) == flova::detail::ManagedClaim::Submission::Accepted);
+  }
+  provisioning.started = false;
+  const auto before = storage.records;
+  {
+    FlovaClient reboot(link, provisioning, network, tlsClock, identity, storage,
+                       clock, logger, entropy, hardware);
+    // Losing the claim workspace must not enter setup and erase stored Wi-Fi.
+    failAllocation = phaseAllocations + 2;
+    CHECK(!reboot.begin(true));
+    failAllocation = 0;
+    CHECK(reboot.lifecycle() == FlovaLifecycle::Failed && !provisioning.started);
+    CHECK(!strcmp(reboot.lastError(), "handoff_memory_unavailable"));
+    CHECK(before == storage.records);
+  }
+  FlovaClient retry(link, provisioning, network, tlsClock, identity, storage,
+                    clock, logger, entropy, hardware);
+  CHECK(retry.begin(true) && retry.lifecycle() == FlovaLifecycle::WaitingForNetwork);
 }
 
 void verifyFreshSetup() {
@@ -731,7 +819,6 @@ void verifyOtaInstall(bool async, bool drainFailed, flova::OtaInstallResult resu
   for (unsigned i = 0; i < 128 && !client.runtimeReady(); ++i) client.run();
   CHECK(client.runtimeReady());
 
-
   link.otaAsync = async;
   link.otaWorkerRunning = async;
   link.otaResult = result;
@@ -742,6 +829,7 @@ void verifyOtaInstall(bool async, bool drainFailed, flova::OtaInstallResult resu
   client.run();
   CHECK(link.maintenanceBegins == 1 && link.otaReports.size() == 1);
   CHECK(link.otaReports.front().status == FlovaLinkResultStatus::Accepted);
+  CHECK(!client.factoryReset());
   CHECK(storage.records.count("ota_pending") == 1);
 
   client.run();
@@ -774,6 +862,41 @@ void verifyOtaInstall(bool async, bool drainFailed, flova::OtaInstallResult resu
   }
   client.run();
   CHECK(link.maintenanceEnds == 1);
+}
+
+void verifyOtaActivationReportOrdering() {
+  TestStorage storage; seedRuntimeConfiguration(storage);
+  TestLink link; TestClock clock; TestLogger logger; TestEntropy entropy;
+  TestIdentity identity; TestNetwork network; TestTlsClock tlsClock;
+  TestProvisioning provisioning; TestHardware hardware;
+  network.online = tlsClock.clockReady = link.online = true;
+  FlovaOtaPendingRecord previous = {};
+  previous.magic = 0x4f544131UL;
+  previous.installId.present = previous.releaseId.present = true;
+  previous.installId.bytes[0] = 1;
+  strcpy(previous.version, "failed-version");
+  CHECK(storage.write("ota_pending", &previous, sizeof(previous)));
+
+  FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
+                     clock, logger, entropy, hardware);
+  client.setOtaEnabled(true);
+  CHECK(client.begin());
+  link.rejectOtaReports = 1;
+  link.otaOffer.installId.present = link.otaOffer.releaseId.present = true;
+  link.otaOffer.installId.bytes[0] = 2;
+  link.otaOffer.sizeBytes = 512;
+  strcpy(link.otaOffer.url, "https://example.test/firmware.bin");
+  strcpy(link.otaOffer.version, "next-version");
+  client.run();
+  CHECK(link.otaReports.empty() && link.hasOtaOffer());
+  client.run();
+  CHECK(link.otaReports.size() == 1 && link.hasOtaOffer());
+  CHECK(link.otaReports.front().installId.bytes[0] == 1);
+  CHECK(!strcmp(link.otaReports.front().errorCode, "ota_activation_failed"));
+  client.run();
+  CHECK(link.otaReports.size() == 2 && !link.hasOtaOffer());
+  CHECK(link.otaReports.back().installId.bytes[0] == 2);
+  CHECK(link.otaReports.back().status == FlovaLinkResultStatus::Accepted);
 }
 
 void verifyPowerDownPreparation() {
@@ -1099,6 +1222,12 @@ void verifyLifecycleRegressions() {
     CHECK(link.otaReports.size() == 1);
     CHECK(link.otaReports.front().status == FlovaLinkResultStatus::Accepted);
     CHECK(link.maintenanceBegins == 1);
+    link.maintenanceReadyNow = true;
+    client.run(); // Synchronous installer returns DownloadFailed.
+    client.run();
+    CHECK(link.otaReports.size() == 2);
+    CHECK(link.otaReports.back().status == FlovaLinkResultStatus::Error);
+    CHECK(link.otaReports.front().messageId != link.otaReports.back().messageId);
   }
   testNow = savedNow;
 }
@@ -1126,11 +1255,17 @@ void verifyFactoryResetConfirmation() {
     CHECK(client.begin(true));
     for (unsigned i = 0; i < 64 && !client.runtimeReady(); ++i) client.run();
     CHECK(client.runtimeReady());
+    client.setOtaEnabled(true);
     link.inject(makeResetCommand("fr-ack-1"));
+    link.otaOffer.installId.present = link.otaOffer.releaseId.present = true;
+    link.otaOffer.sizeBytes = 512;
+    strcpy(link.otaOffer.url, "https://example.test/firmware.bin");
+    strcpy(link.otaOffer.version, "0.0.3-test");
     const uint64_t replyId = link.lastSentMessageId;
     CHECK(replyId != 0);
     testNow += 5500;
     client.run();
+    CHECK(link.otaReports.empty() && !storage.records.count("ota_pending"));
     CHECK(!client.restartRequired());
     CHECK(storage.records.count("config") == 1);
     flova::Message ack;
@@ -1289,9 +1424,11 @@ int main() {
   CHECK(observer.count == 7);
   CHECK(observer.kinds[6] == FlovaStatusEventKind::MaintenanceChanged);
   CHECK(!observer.last.maintenance);
+  verifyOtaActivationReportOrdering();
   verifyPowerDownPreparation();
   verifyCredentialOnlyBoot();
   verifyFreshSetup();
+  verifyPendingClaimMemoryFailure();
   if (!verifyBootstrapRecovery()) return 1;
   verifyNetworkSetup();
   verifyLifecycleRegressions();

@@ -6,7 +6,7 @@
 // only board-owned Arduino includes and active-low LED behavior differ.
 const uint8_t RELAY_PIN = LED_BUILTIN;
 
-FlovaEsp8266 client;
+FlovaDevice client;
 // Link v3 sends these keys directly. Match them to your template.
 auto temperature = FLOVA_DATASTREAM(client, float, "temperature");
 auto relay = FLOVA_DATASTREAM(client, bool, "relay");

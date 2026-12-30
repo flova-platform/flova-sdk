@@ -13,7 +13,6 @@
 
 // Board ports provide Link, Storage, Clock and Logger. The runtime dispatches
 // commands on the thread that calls Device::run().
-class FlovaClient;
 class FlovaSettingsStore;
 class FlovaManagedRegistry;
 
@@ -31,8 +30,8 @@ class Device {
  public:
   typedef WriteResult (*FactoryResetHandler)(void* context,
                                              const char* commandId);
-  Device(Link& link, Storage& storage, Clock& clock, Logger& logger)
-      : link_(link), storage_(storage), clock_(clock), logger_(logger),
+  Device(Link& link, Storage& storage, Clock& clock, Logger&)
+      : link_(link), storage_(storage), clock_(clock),
         nextMessageId_(static_cast<uint64_t>(link.messageNonce()) << 32),
         count_(0),
         factoryResetHandler_(nullptr), factoryResetContext_(nullptr), started_(false) {}
@@ -70,7 +69,22 @@ class Device {
 
   // Call from the board loop. Hardware handlers and queued remote commands
   // are applied only through this lifecycle boundary.
-  void run() { runLoop(true); }
+  void run() {
+    link_.poll();
+    if (!started_ || !link_.connected()) {
+      if (wasOnline_) resetSessionState();
+      return;
+    }
+    wasOnline_ = true;
+    if (link_.applicationPaused()) return;
+    flushResults();
+    syncTime();
+    // Idle polls need no registry traversal, even for paged registrations.
+    if (!dirtyCount_ || clock_.milliseconds() < stateRetryAt_) return;
+    const size_t start = publishCursor_;
+    publishRange(start, count_);
+    publishRange(0, start);
+  }
 
   void resetIdentityState() {
     for (auto& slot : outcomes_) {
@@ -94,26 +108,11 @@ class Device {
     stateRetryAt_ = 0;
     pendingTimeId_[0] = 0;
     timeRetryAt_ = 0;
-    for (size_t i = 0; i < count_; ++i) stateAt(i).dirty = false;
+    if (dirtyCount_) {
+      for (size_t i = 0; i < count_; ++i) stateAt(i).dirty = false;
+      dirtyCount_ = 0;
+    }
     wasOnline_ = false;
-  }
-
-  void runLoop(bool publishOutbound) {
-    link_.poll();
-    if (!publishOutbound || !started_ || !link_.connected()) {
-      if (wasOnline_) resetSessionState();
-      return;
-    }
-    wasOnline_ = true;
-    if (link_.applicationPaused()) return;
-    flushResults();
-    syncTime();
-    // One latest value per key. Live samples are never replayed after reconnect.
-    const size_t start = publishCursor_;
-    for (size_t n = 0; n < count_; ++n) {
-      State& state = stateAt((start + n) % count_);
-      if (state.dirty) publish(state);
-    }
   }
 
  public:
@@ -177,7 +176,6 @@ class Device {
  private:
   template <typename T> friend class Datastream;
   template <typename T> friend class Setting;
-  friend class ::FlovaClient;
   friend class ::FlovaSettingsStore;
   friend class ::FlovaManagedRegistry;
 
@@ -323,8 +321,6 @@ class Device {
     if (slot < kMaxDatastreams) return descriptors_[slot];
     return pageAt(slot).descriptors[(slot - kMaxDatastreams) % kPageSize];
   }
-  static Value readValue(const State& state) { return state.payload; }
-  static void storeValue(State& state, const Value& value) { state.payload = value; }
 
   // Keep results across reconnects, not reboots. Never evict a pending reply.
   struct Outcome {
@@ -483,7 +479,7 @@ class Device {
     return nullptr;
   }
 
-  // Release the comparison Value before receive() builds a reply.
+  // Keep application callbacks off the command decoder stack.
 #if defined(__GNUC__)
   __attribute__((noinline))
 #endif
@@ -493,7 +489,7 @@ class Device {
     }
     if (state.mode == Mode::Sample || state.mode == Mode::Event)
       return WriteResult::reject("not_writable");
-    if (state.hasValue && readValue(state) == value && state.mode != Mode::Command)
+    if (state.hasValue && state.payload == value && state.mode != Mode::Command)
       return WriteResult::noChange();
     return applyToWriter(state, value, origin, publishState);
   }
@@ -521,15 +517,44 @@ class Device {
   }
 
   void update(State& state, const Value& value, Origin origin, bool publishState = true) {
-    storeValue(state, value);
+    state.payload = value;
     state.hasValue = true;
     state.origin = origin;
     state.quality = Quality::Good;
     if (++state.revision == 0) state.revision = 1;
     state.updatedAt = clock_.milliseconds();
     const bool bound = flovaValidDatastreamId(state.id);
-    state.dirty = publishState && started_ && bound && link_.connected();
+    setDirty(state, publishState && started_ && bound && link_.connected());
     if (state.dirty) publish(state);
+  }
+
+  void setDirty(State& state, bool dirty) {
+    if (state.dirty == dirty) return;
+    state.dirty = dirty;
+    if (dirty) ++dirtyCount_;
+    else --dirtyCount_;
+  }
+
+  // Walk overflow pages once in cursor order. Looking up each slot from
+  // the head makes a scan quadratic once the static reserve is exceeded.
+  void publishRange(size_t slot, size_t end) {
+    if (slot >= end || !dirtyCount_) return;
+    while (slot < end && slot < kMaxDatastreams) {
+      State& state = states_[slot++];
+      if (state.dirty) publish(state);
+    }
+    if (slot >= end) return;
+    StreamPage* page = &pageAt(slot);
+    size_t offset = (slot - kMaxDatastreams) % kPageSize;
+    while (slot < end) {
+      State& state = page->states[offset++];
+      if (state.dirty) publish(state);
+      ++slot;
+      if (offset == kPageSize) {
+        page = page->next;
+        offset = 0;
+      }
+    }
   }
 
   struct Delivery {
@@ -571,7 +596,7 @@ class Device {
     message.kind = MessageKind::StateUpdate;
     message.messageId = messageId;
     message.datastreamId = state.id;
-    message.value = readValue(state);
+    message.value = state.payload;
     message.revision = state.revision;
     message.origin = state.origin;
     message.timestamp = clock_.utcValid() ? clock_.utcMilliseconds() : 0;
@@ -582,7 +607,7 @@ class Device {
       delivery->revision = state.revision;
       delivery->sentAt = now;
       delivery->retryAt = 0;
-      if (state.mode == Mode::Sample || state.mode == Mode::Event) state.dirty = false;
+      if (state.mode == Mode::Sample || state.mode == Mode::Event) setDirty(state, false);
       publishCursor_ = (slot + 1) % count_;
     } else if (hadPriorSend) {
       delivery->retryAt = now + 50;
@@ -591,17 +616,15 @@ class Device {
     }
   }
 
-  bool finishDelivery(uint64_t messageId, bool rejected) {
-    bool found = false;
+  void finishDelivery(uint64_t messageId, bool rejected) {
     for (auto& delivery : deliveries_) {
       if (!delivery.messageId || delivery.messageId != messageId) continue;
       State& state = stateAt(delivery.slot);
-      if (state.revision == delivery.revision) state.dirty = false;
+      if (state.revision == delivery.revision) setDirty(state, false);
       if (rejected) ++diagnostics_.rejectedDeliveries;
       delivery = Delivery{};
-      found = true;
+      return;
     }
-    return found;
   }
 
   void acknowledge(Outcome& slot, const Message& request, const WriteResult& result, const State* state) {
@@ -630,7 +653,7 @@ class Device {
     if (!request.datastreamId) Value::copy(reply.unresolvedKey, request.unresolvedKey);
     else if (request.datastreamId == FLOVA_FACTORY_RESET_DATASTREAM_ID && accepted)
       reply.value = Value::from(true);
-    else if (state && state->hasValue) reply.value = readValue(*state);
+    else if (state && state->hasValue) reply.value = state->payload;
   }
 
   void sendResult(Outcome& slot, uint64_t now) {
@@ -703,7 +726,6 @@ class Device {
   Link& link_;
   Storage& storage_;
   Clock& clock_;
-  Logger& logger_;
   State states_[kMaxDatastreams];
 #if FLOVA_PARAMETER_CAPACITY
   ParameterState parameters_[FLOVA_PARAMETER_CAPACITY];
@@ -725,6 +747,7 @@ class Device {
   Diagnostics diagnostics_;
   uint32_t timeSequence_ = 0;
   char pendingTimeId_[sizeof("time-4294967295")] = {};
+  uint16_t dirtyCount_ = 0;
   bool started_;
   bool wasOnline_ = false;
   bool linkAttached_ = false;
@@ -741,12 +764,12 @@ template <typename T> class Datastream {
   }
   T value() const {
     const Device::State* current = state();
-    return current && current->hasValue ? Codec<T>::decode(Device::readValue(*current)) : T();
+    return current && current->hasValue ? Codec<T>::decode(current->payload) : T();
   }
   Snapshot<T> snapshot() const {
     const Device::State* current = state();
     if (!current) return {T(), false, 0, Origin::Unknown, Quality::Stale, false, 0};
-    const T value = current->hasValue ? Codec<T>::decode(Device::readValue(*current)) : T();
+    const T value = current->hasValue ? Codec<T>::decode(current->payload) : T();
     return {value, current->hasValue, current->updatedAt, current->origin,
             current->quality, current->dirty, current->revision};
   }

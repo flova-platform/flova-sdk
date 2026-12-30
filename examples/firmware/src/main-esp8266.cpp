@@ -5,7 +5,7 @@
 // Create a writable Boolean stream named "led" in your Flova template.
 // The built-in LED is active low.
 constexpr uint8_t LED_PIN = LED_BUILTIN;
-FlovaEsp8266 device;
+FlovaDevice device;
 auto led = device.stream<bool>("led");
 
 void setup() {
