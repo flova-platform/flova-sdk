@@ -55,6 +55,7 @@ forbid "board-specific ESP transport or OTA code leaked into Flova Arduino" \
 forbid "provisioning adapters own runtime network, TLS clock, or identity behavior" \
   -n 'beginRuntime|runtimeConnected|clockReady|defaultHardwareId|defaultFirmwareTarget|ArduinoFlovaUtcBootstrap|WiFi\.begin' \
   packages/flova-arduino/include/FlovaProvisioningAdapter.h \
+  packages/flova-arduino/include/FlovaSoftApProvisioning.h \
   packages/flova-esp32/include/FlovaEsp32Provisioning.h \
   packages/flova-esp32/include/FlovaEsp32BleProvisioning.h \
   packages/flova-esp8266/include/FlovaEsp8266Provisioning.h

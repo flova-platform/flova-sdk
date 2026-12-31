@@ -21,7 +21,8 @@ inline bool writeWifiVerified(Storage& storage, const char* key,
 // Boot interrupted before marker removal restores the old network.
 inline bool restoreWifiRecovery(Storage& storage) {
   WifiRuntimeData previous = {};
-  if (!storage.read("wifi_trial", &previous, sizeof(previous))) return true;
+  if (!storage.read("wifi_trial", &previous, sizeof(previous)))
+    return storage.recordAbsent("wifi_trial");
   return validWifiRuntimeData(previous) &&
          writeWifiVerified(storage, "wifi", previous) && storage.remove("wifi_trial");
 }

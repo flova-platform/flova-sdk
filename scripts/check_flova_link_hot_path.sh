@@ -6,10 +6,12 @@ cd "$repo_dir"
 
 paths="
 packages/flova-embedded-sdk/include/FlovaDevice.h
+packages/flova-embedded-sdk/include/FlovaCommandResults.h
 packages/flova-embedded-sdk/include/FlovaDevicePorts.h
 packages/flova-embedded-sdk/include/FlovaValue.h
 packages/flova-embedded-sdk/include/FlovaLinkMessages.h
 packages/flova-arduino/include/FlovaArduino.h
+packages/flova-arduino/include/FlovaOtaInstallation.h
 packages/flova-arduino/include/adapters/ArduinoDeviceLink.h
 packages/flova-embedded-sdk/include/FlovaLinkPayload.h
 "

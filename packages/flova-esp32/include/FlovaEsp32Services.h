@@ -2,6 +2,7 @@
 
 #include <esp_system.h>
 #include <Preferences.h>
+#include <nvs.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include <stdio.h>
@@ -19,6 +20,16 @@ class FlovaEsp32Storage : public flova::Storage {
     if (ready_) return true;
     ready_ = preferences_.begin(namespace_, false);
     return ready_;
+  }
+  bool recordAbsent(const char* key) override {
+    char physical[16] = {};
+    if (!ready_ || !flova::makeNvsStorageKey(key, physical, sizeof(physical))) return false;
+    nvs_handle_t handle;
+    if (nvs_open(namespace_, NVS_READONLY, &handle) != ESP_OK) return false;
+    size_t size = 0;
+    const esp_err_t result = nvs_get_blob(handle, physical, nullptr, &size);
+    nvs_close(handle);
+    return result == ESP_ERR_NVS_NOT_FOUND;
   }
   size_t recordSize(const char* key) override {
     char physical[16] = {};

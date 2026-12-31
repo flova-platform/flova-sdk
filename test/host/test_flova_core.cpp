@@ -167,6 +167,17 @@ static void verifyLocation() {
   auto stream = device.stream<flova::Text>("GPS");
   assert(strcmp(stream.write("0.000000,0.000000").reason, "not_writable") == 0);
   assert(strcmp(stream.value().c_str(), "-0.000001,13.000000") == 0);
+  assert(FLOVA_LOCATION(device, "GPS").valid());
+
+  // A location helper must not repurpose another handle's shared state.
+  auto label = device.stream<flova::Text>("label");
+  label.onWrite(+[](flova::Text) {});
+  auto conflict = FLOVA_LOCATION(device, "label");
+  assert(!conflict.valid() && !conflict.report(0, 0).accepted());
+  assert(label.write("kitchen").accepted());
+  auto event = device.stream<flova::Text>("event");
+  event.mode(flova::Mode::Event);
+  assert(!FLOVA_LOCATION(device, "event").valid());
 }
 
 static void verifyCustomCodeHelpers() {
@@ -243,7 +254,40 @@ static void verifyCommandLedger() {
   assert(writes == saturated + 1 && failedLink.lastResult.kind == flova::MessageKind::Acknowledgement);
 }
 
-static bool verifyRamCommands() {
+static void verifyStateDisconnect() {
+  struct ReconnectingLink final : TestLink {
+    bool reconnect = false;
+    void poll() override { if (reconnect) online = true; }
+  };
+  for (bool runFirst : {false, true}) {
+    for (bool reconnectInPoll : {false, true}) {
+      TestStorage storage; ReconnectingLink link; TestClock clock; TestLogger logger;
+      flova::Device device(link, storage, clock, logger);
+      auto temp = device.datastream<int64_t>("temp");
+      assert(device.begin());
+      if (runFirst) device.run();
+      assert(temp.report(1).accepted() && link.stateSends == 1);
+      const uint64_t oldId = link.last.messageId;
+      link.online = false;
+      link.reconnect = reconnectInPoll;
+      device.run();
+      assert(!temp.snapshot().dirty && temp.value() == 1);
+      clock.now += 6000;
+      link.online = true;
+      device.run();
+      assert(link.stateSends == 1);
+      assert(temp.report(2).accepted() && link.stateSends == 2);
+      const uint64_t currentId = link.last.messageId;
+      assert(currentId != oldId);
+      link.acknowledge(oldId);
+      assert(temp.snapshot().dirty);
+      link.acknowledge(currentId);
+      assert(!temp.snapshot().dirty);
+    }
+  }
+}
+
+static bool verifyRamCommands(bool runFirst) {
   TestStorage storage; TestLink link; TestClock clock; TestLogger logger;
   flova::Device device(link, storage, clock, logger);
   auto relay = device.datastream<bool>("relay");
@@ -255,7 +299,7 @@ static bool verifyRamCommands() {
   command.value = flova::Value::from(true);
   strcpy(command.commandId, "toggle");
   const int before = writes;
-  device.run();
+  if (runFirst) device.run();
   link.inject(command);
   const uint64_t id = link.lastResult.messageId;
   if (link.stateSends || relay.snapshot().dirty || !relay.value() ||
@@ -377,9 +421,19 @@ static void verifyBusyResultRetry() {
   assert(link.attempts == 3 && !device.commandResultPending(request.commandId));
   link.attempts = 0;
   link.inject(request); // A settled duplicate also encounters a busy transport.
+  assert(device.commandResultPending("busy-result"));
+  assert(device.commandResultStatus("busy-result") == flova::CommandResultStatus::Acknowledged);
+  flova::Message late;
+  late.kind = flova::MessageKind::Rejection;
+  late.messageId = id;
+  link.inject(late);
+  assert(device.diagnostics().rejectedDeliveries == 0);
   clock.now += 50; device.run();
   assert(link.attempts == 2 && link.lastResult.messageId == id && writes == before + 1);
-  link.acknowledge(id);
+  assert(!device.commandResultsPending());
+  assert(device.commandResultStatus("busy-result") == flova::CommandResultStatus::Acknowledged);
+  clock.now += 5000; device.run();
+  assert(link.attempts == 2);
 }
 
 static void verifyResultFlowControl() {
@@ -443,7 +497,9 @@ static void verifyClockBoundaries() {
 
 int main() {
   verifyClockBoundaries();
-  assert(verifyRamCommands());
+  verifyStateDisconnect();
+  assert(verifyRamCommands(false));
+  assert(verifyRamCommands(true));
   verifyCommandLedger();
   verifyFiniteSafetyAndRestore();
   verifyFlowControlBoundary();

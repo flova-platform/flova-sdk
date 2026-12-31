@@ -30,6 +30,7 @@ inline bool makeNvsStorageKey(const char* logical, char* output,
       {"prov_pending", "pp"},
       {"prov_error", "pe"},
       {"ota_pending", "op"},
+      {"ota_previous", "ov"},
       {"wifi", "wf"},
       {"wifi_trial", "wt"},
   };

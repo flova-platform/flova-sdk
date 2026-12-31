@@ -134,7 +134,7 @@ class TestHardware final : public flova::Hardware {
   unsigned safeCalls = 0;
 };
 
-class TestLink final : public FlovaClientLink {
+class TestLink : public FlovaClientLink {
  public:
   uint32_t failures = 0;
   bool memoryFailure = false, confirmed = false;
@@ -145,6 +145,7 @@ class TestLink final : public FlovaClientLink {
   }
   const char* customError = nullptr;
   uint64_t lastSentMessageId = 0;
+  unsigned resetReplies = 0;
   std::vector<uint64_t> sentStates;
   uint8_t uuid[16] = {42};
   const uint8_t* deviceUuid() const override { return uuid; }
@@ -161,6 +162,7 @@ class TestLink final : public FlovaClientLink {
   bool send(const flova::Message& message) override {
     if (online && !maintenance) {
       lastSentMessageId = message.messageId;
+      if (message.datastreamId == FLOVA_FACTORY_RESET_DATASTREAM_ID) ++resetReplies;
       if (message.kind == flova::MessageKind::StateUpdate)
         sentStates.push_back(message.messageId);
       return true;
@@ -204,7 +206,10 @@ class TestLink final : public FlovaClientLink {
     settings = handler;
     owner = context;
   }
+  FlovaLinkId runningRelease = {}, lastInstall = {};
   bool publishHeartbeat(const FlovaLinkHeartbeat& heartbeat) override {
+    runningRelease = heartbeat.runningReleaseId;
+    lastInstall = heartbeat.lastInstallId;
     heartbeatTarget = heartbeat.firmwareTarget;
     return true;
   }
@@ -239,6 +244,7 @@ class TestLink final : public FlovaClientLink {
   bool rollbackOtaBoot() override { ++otaRollbacks; return true; }
   bool publishOtaReport(const FlovaLinkOtaReport& report) override {
     if (rejectOtaReports > 0) {
+      rejectedOtaId = report.messageId;
       --rejectOtaReports;
       return false;
     }
@@ -246,6 +252,7 @@ class TestLink final : public FlovaClientLink {
     return true;
   }
   unsigned rejectOtaReports = 0;
+  uint64_t rejectedOtaId = 0;
   uint32_t otaMaxImageBytes() const override { return 1024; }
   flova::OtaInstallResult installOta(const FlovaLinkOtaOffer&) override {
     ++otaSyncInstalls;
@@ -864,6 +871,201 @@ void verifyOtaInstall(bool async, bool drainFailed, flova::OtaInstallResult resu
   CHECK(link.maintenanceEnds == 1);
 }
 
+void seedRunningRelease(TestStorage& storage) {
+  FlovaOtaPendingRecord running = {};
+  running.magic = 0x4f544131UL;
+  running.installId.present = running.releaseId.present = true;
+  running.installId.bytes[0] = 11;
+  running.releaseId.bytes[0] = 22;
+  strcpy(running.version, FLOVA_FIRMWARE_VERSION);
+  CHECK(storage.write("ota_pending", &running, sizeof(running)));
+}
+
+void offerUpdate(TestLink& link) {
+  link.otaOffer.installId.present = link.otaOffer.releaseId.present = true;
+  link.otaOffer.installId.bytes[0] = 33;
+  link.otaOffer.releaseId.bytes[0] = 44;
+  link.otaOffer.sizeBytes = 512;
+  strcpy(link.otaOffer.url, "https://example.test/firmware.bin");
+  strcpy(link.otaOffer.version, "next-version");
+}
+
+void verifySameVersionOta() {
+  for (bool known : {false, true}) {
+    TestStorage storage; seedRuntimeConfiguration(storage);
+    if (known) seedRunningRelease(storage);
+    TestClock clock; TestLogger logger; TestEntropy entropy; TestIdentity identity;
+    TestNetwork network; TestTlsClock tlsClock; TestProvisioning provisioning;
+    TestHardware hardware; TestLink link;
+    network.online = tlsClock.clockReady = link.online = true;
+    FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
+                       clock, logger, entropy, hardware);
+    client.setOtaEnabled(true);
+    CHECK(client.begin());
+    offerUpdate(link);
+    strcpy(link.otaOffer.version, FLOVA_FIRMWARE_VERSION);
+    client.run();
+    client.run();
+    CHECK(link.maintenanceBegins == 0 && link.otaReports.size() == 1);
+    CHECK(link.otaReports.front().status == FlovaLinkResultStatus::Error);
+    CHECK(!strcmp(link.otaReports.front().errorCode, "ota_offer_invalid"));
+    CHECK(!storage.records.count("ota_previous"));
+    CHECK(storage.records.count("ota_pending") == (known ? 1u : 0u));
+    flova::detail::OtaInstallation reboot(storage);
+    reboot.boot(FLOVA_FIRMWARE_VERSION);
+    FlovaLinkHeartbeat heartbeat = {};
+    reboot.describe(heartbeat);
+    CHECK(heartbeat.runningReleaseId.present == known);
+    if (known) CHECK(heartbeat.runningReleaseId.bytes[0] == 22 && heartbeat.lastInstallId.bytes[0] == 11);
+  }
+}
+
+void verifyInterruptedOta() {
+  // Stop immediately after the fallback write, or after staging the candidate.
+  enum class Cut { Backup, Candidate, RestoreFailure };
+  for (Cut cut : {Cut::Backup, Cut::Candidate, Cut::RestoreFailure}) {
+    TestStorage storage; seedRuntimeConfiguration(storage);
+    seedRunningRelease(storage);
+    TestClock clock; TestLogger logger; TestEntropy entropy; TestIdentity identity;
+    TestNetwork network; TestTlsClock tlsClock; TestProvisioning provisioning;
+    TestHardware hardware;
+    network.online = tlsClock.clockReady = true;
+    {
+      TestLink link; link.online = true;
+      FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
+                         clock, logger, entropy, hardware);
+      client.setOtaEnabled(true);
+      CHECK(client.begin());
+      if (cut == Cut::Backup) storage.failedReadKey = "ota_previous";
+      offerUpdate(link);
+      client.run();
+      CHECK(storage.records.count("ota_previous"));
+      CHECK(link.maintenanceBegins == (cut == Cut::Backup ? 0u : 1u));
+    }
+    storage.failedReadKey = nullptr;
+    if (cut == Cut::Candidate) {
+      // The same disk state boots into the candidate when activation succeeds.
+      flova::detail::OtaInstallation staged(storage);
+      staged.boot("next-version");
+      FlovaLinkHeartbeat heartbeat = {};
+      staged.describe(heartbeat);
+      CHECK(!staged.activationFailed());
+      CHECK(heartbeat.lastInstallId.bytes[0] == 33 && heartbeat.runningReleaseId.bytes[0] == 44);
+    }
+    TestLink link; link.online = true;
+    FlovaClient reboot(link, provisioning, network, tlsClock, identity, storage,
+                       clock, logger, entropy, hardware);
+    reboot.setOtaEnabled(true);
+    CHECK(reboot.begin());
+    if (cut == Cut::RestoreFailure) storage.failedWriteKey = "ota_pending";
+    reboot.run();
+    reboot.run();
+    CHECK(link.otaReports.size() == (cut == Cut::Backup ? 0u : 1u));
+    if (cut != Cut::Backup) {
+      CHECK(link.otaReports.front().installId.bytes[0] == 33);
+      CHECK(!strcmp(link.otaReports.front().errorCode, "ota_activation_failed"));
+    }
+    CHECK(link.runningRelease.present && link.runningRelease.bytes[0] == 22);
+    CHECK(link.lastInstall.present && link.lastInstall.bytes[0] == 11);
+    if (cut == Cut::RestoreFailure) CHECK(!strcmp(reboot.lastError(), "ota_restore_failed"));
+    CHECK(reboot.startProvisioning());
+    CHECK(!storage.records.count("ota_pending") && !storage.records.count("ota_previous"));
+  }
+}
+
+void verifyOtaAcceptanceDeadline() {
+  const uint32_t savedNow = testNow;
+  struct TimedLink final : TestLink {
+    uint32_t sendMs = 0;
+    bool publishOtaReport(const FlovaLinkOtaReport& report) override {
+      testNow += sendMs;
+      return TestLink::publishOtaReport(report);
+    }
+  };
+  struct Attempt { uint32_t retryAt, sendMs; };
+  const Attempt attempts[] = {{4999, 0}, {5000, 0}, {6000, 0}, {4999, 1}, {4999, 2}};
+  for (const auto& attempt : attempts) {
+    testNow = UINT32_MAX - 1000;
+    TestStorage storage; seedRuntimeConfiguration(storage);
+    seedRunningRelease(storage);
+    const auto running = storage.records.at("ota_pending");
+    TimedLink link; TestClock clock; TestLogger logger; TestEntropy entropy;
+    TestIdentity identity; TestNetwork network; TestTlsClock tlsClock;
+    TestProvisioning provisioning; TestHardware hardware;
+    network.online = tlsClock.clockReady = link.online = true;
+    FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
+                       clock, logger, entropy, hardware);
+    client.setOtaEnabled(true);
+    CHECK(client.begin());
+    offerUpdate(link);
+    link.rejectOtaReports = 1;
+    client.run();
+    CHECK(link.rejectedOtaId && link.otaReports.empty());
+    CHECK(storage.records.at("ota_pending") != running);
+    testNow += attempt.retryAt;
+    link.sendMs = attempt.sendMs;
+    client.run();
+    if (attempt.retryAt + attempt.sendMs < 5000) {
+      CHECK(link.maintenanceBegins == 1 && link.otaReports.size() == 1);
+      CHECK(link.otaReports.front().status == FlovaLinkResultStatus::Accepted);
+      CHECK(link.otaReports.front().messageId == link.rejectedOtaId);
+      continue;
+    }
+    CHECK(storage.records.at("ota_pending") == running);
+    client.run();
+    if (attempt.retryAt < 5000) {
+      // The transport already took the acceptance. Close it with a distinct error.
+      CHECK(link.otaReports.size() == 2);
+      CHECK(link.otaReports.front().status == FlovaLinkResultStatus::Accepted);
+      CHECK(link.otaReports.back().status == FlovaLinkResultStatus::Error);
+      CHECK(link.otaReports.back().messageId != link.otaReports.front().messageId);
+      CHECK(link.otaReports.back().installId.bytes[0] == 33);
+      CHECK(!strcmp(link.otaReports.back().errorCode, "ota_accept_timeout"));
+    } else {
+      CHECK(link.otaReports.empty());
+    }
+    CHECK(!link.maintenanceBegins);
+    CHECK(!link.otaAsyncStarts && !link.otaSyncInstalls && !client.restartRequired());
+    CHECK(link.runningRelease.present && link.runningRelease.bytes[0] == 22);
+  }
+  testNow = savedNow;
+}
+
+void verifyRunningReleaseAfterFailedOffer() {
+  const uint32_t savedNow = testNow;
+  enum class Failure { Disconnect, Download, Verification };
+  for (Failure failure : {Failure::Disconnect, Failure::Download, Failure::Verification}) {
+    TestStorage storage; seedRuntimeConfiguration(storage);
+    TestLink link; TestClock clock; TestLogger logger; TestEntropy entropy;
+    TestIdentity identity; TestNetwork network; TestTlsClock tlsClock;
+    TestProvisioning provisioning; TestHardware hardware;
+    network.online = tlsClock.clockReady = link.online = true;
+    seedRunningRelease(storage);
+    FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
+                       clock, logger, entropy, hardware);
+    client.setOtaEnabled(true);
+    CHECK(client.begin());
+    offerUpdate(link);
+    if (failure == Failure::Disconnect) link.rejectOtaReports = 1;
+    if (failure == Failure::Download) link.maintenanceReadyNow = true;
+    if (failure == Failure::Verification) storage.failedReadKey = "ota_pending";
+    client.run();
+    storage.failedReadKey = nullptr;
+    if (failure == Failure::Disconnect) link.online = false;
+    client.run();
+    link.online = true;
+    testNow += 30000;
+    client.run();
+    FlovaOtaPendingRecord restored = {};
+    CHECK(storage.read("ota_pending", &restored, sizeof(restored)));
+    CHECK(restored.installId.bytes[0] == 11 && restored.releaseId.bytes[0] == 22);
+    CHECK(!strcmp(restored.version, FLOVA_FIRMWARE_VERSION));
+    CHECK(link.runningRelease.present && link.runningRelease.bytes[0] == 22);
+    CHECK(link.lastInstall.present && link.lastInstall.bytes[0] == 11);
+  }
+  testNow = savedNow;
+}
+
 void verifyOtaActivationReportOrdering() {
   TestStorage storage; seedRuntimeConfiguration(storage);
   TestLink link; TestClock clock; TestLogger logger; TestEntropy entropy;
@@ -891,6 +1093,7 @@ void verifyOtaActivationReportOrdering() {
   CHECK(link.otaReports.empty() && link.hasOtaOffer());
   client.run();
   CHECK(link.otaReports.size() == 1 && link.hasOtaOffer());
+  CHECK(link.otaReports.front().messageId == link.rejectedOtaId);
   CHECK(link.otaReports.front().installId.bytes[0] == 1);
   CHECK(!strcmp(link.otaReports.front().errorCode, "ota_activation_failed"));
   client.run();
@@ -1242,6 +1445,72 @@ void verifyFactoryResetConfirmation() {
     flova::Value::copy(req.commandId, id);
     return req;
   };
+  // The poll starts before expiry. The decision must use the time of the
+  // frame, even when the board loop consumes a timely ACK after expiry.
+  enum class Action { Ack, DuplicateThenAck, AuthRejected, Idle };
+  struct TimedLink final : TestLink {
+    Action action = Action::Idle;
+    uint32_t delayMs = 0;
+    uint32_t errorReadMs = 0;
+    flova::Message request;
+    const char* connectionError() const override {
+      if (customError) testNow += errorReadMs;
+      return TestLink::connectionError();
+    }
+    void poll() override {
+      if (!delayMs) return;
+      testNow += delayMs;
+      delayMs = 0;
+      if (action == Action::AuthRejected) {
+        online = false;
+        customError = "link_auth_rejected";
+      } else if (action != Action::Idle) {
+        flova::Message ack;
+        ack.kind = flova::MessageKind::Acknowledgement;
+        ack.messageId = lastSentMessageId;
+        if (action == Action::DuplicateThenAck) inject(request);
+        inject(ack);
+        testNow += 2;
+      }
+    }
+  };
+  struct Scenario { Action action; uint32_t elapsed, errorReadMs; };
+  const Scenario scenarios[] = {
+    {Action::Ack, 59999, 0}, {Action::Ack, 60000, 0}, {Action::Ack, 60001, 0},
+    {Action::DuplicateThenAck, 60001, 0}, {Action::Idle, 60001, 0},
+    {Action::AuthRejected, 59999, 0}, {Action::AuthRejected, 59999, 1},
+    {Action::AuthRejected, 60001, 0}
+  };
+  for (const auto& scenario : scenarios) {
+    testNow = 100;
+    TestStorage storage; seedRuntimeConfiguration(storage);
+    TimedLink link; TestClock clock; TestLogger logger; TestEntropy entropy;
+    TestIdentity identity; TestNetwork network; TestTlsClock tlsClock;
+    TestProvisioning provisioning; TestHardware hardware;
+    network.online = tlsClock.clockReady = link.online = true;
+    FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
+                       clock, logger, entropy, hardware);
+    CHECK(client.begin());
+    link.request = makeResetCommand("fr-during-poll");
+    link.inject(link.request);
+    testNow += 59998;
+    link.action = scenario.action;
+    link.delayMs = scenario.elapsed - 59998;
+    link.errorReadMs = scenario.errorReadMs;
+    client.run();
+    CHECK(link.resetReplies == 1);
+    if (scenario.elapsed + scenario.errorReadMs < 60000) {
+      CHECK(client.restartReason() == FlovaRestartReason::FactoryReset);
+      CHECK(storage.records.empty());
+    } else {
+      CHECK(!client.restartRequired() && storage.records.count("config"));
+      CHECK(client.device().factoryResetStatus() == flova::CommandResultStatus::Unknown);
+      client.run();
+      CHECK(!client.restartRequired() && storage.records.count("config"));
+      CHECK(client.device().commandResultStatus(link.request.commandId) ==
+            flova::CommandResultStatus::Expired);
+    }
+  }
   // 1. Does NOT wipe after 5000ms without ack; wipes once Acknowledgement arrives.
   {
     testNow = 100;
@@ -1296,6 +1565,9 @@ void verifyFactoryResetConfirmation() {
     rej.kind = flova::MessageKind::Rejection;
     rej.messageId = replyId;
     link.inject(rej);
+    // An explicit rejection wins over an authentication error in the same poll.
+    link.online = false;
+    link.customError = "link_auth_rejected";
     client.run();
     CHECK(!client.restartRequired());
     CHECK(storage.records.count("config") == 1);
@@ -1324,9 +1596,9 @@ void verifyFactoryResetConfirmation() {
     CHECK(client.restartReason() == FlovaRestartReason::FactoryReset);
     CHECK(storage.records.empty());
   }
-  // 4. 60000ms timeout without confirmation aborts cleanly without wiping.
+  // 4. The confirmation deadline survives millis() rollover.
   {
-    testNow = 100;
+    testNow = UINT32_MAX - 1000;
     TestStorage storage; seedRuntimeConfiguration(storage);
     TestLink link; TestClock clock; TestLogger logger; TestEntropy entropy;
     TestIdentity identity; TestNetwork network; TestTlsClock tlsClock;
@@ -1337,10 +1609,56 @@ void verifyFactoryResetConfirmation() {
     CHECK(client.begin(true));
     for (unsigned i = 0; i < 64 && !client.runtimeReady(); ++i) client.run();
     link.inject(makeResetCommand("fr-timeout-1"));
+    const uint64_t replyId = link.lastSentMessageId;
     testNow += 60000;
     client.run();
     CHECK(!client.restartRequired());
     CHECK(storage.records.count("config") == 1);
+    CHECK(!client.device().commandResultsPending());
+    CHECK(client.device().commandResultStatus("fr-timeout-1") == flova::CommandResultStatus::Expired);
+    CHECK(link.resetReplies == 1);
+    link.online = false;
+    client.run();
+    CHECK(client.beginNetworkSetup());
+    client.endNetworkSetup();
+    link.online = true;
+    testNow += 2000;
+    client.run();
+    link.inject(makeResetCommand("fr-timeout-1"));
+    flova::Message late;
+    late.kind = flova::MessageKind::Acknowledgement;
+    late.messageId = replyId;
+    link.inject(late);
+    client.run();
+    CHECK(link.resetReplies == 1 && !client.restartRequired());
+    CHECK(storage.records.count("config") == 1);
+  }
+  // 5. A single Link poll can settle the reset and immediately reuse its slot.
+  {
+    TestStorage storage; seedRuntimeConfiguration(storage);
+    TestLink link; TestClock clock; TestLogger logger; TestEntropy entropy;
+    TestIdentity identity; TestNetwork network; TestTlsClock tlsClock;
+    TestProvisioning provisioning; TestHardware hardware;
+    network.online = tlsClock.clockReady = link.online = true;
+    FlovaClient client(link, provisioning, network, tlsClock, identity, storage,
+                       clock, logger, entropy, hardware);
+    CHECK(client.begin(true));
+    link.inject(makeResetCommand("fr-burst"));
+    flova::Message ack;
+    ack.kind = flova::MessageKind::Acknowledgement;
+    ack.messageId = link.lastSentMessageId;
+    flova::Message other;
+    other.kind = flova::MessageKind::WriteRequest;
+    for (unsigned i = 1; i < FLOVA_COMMAND_DEDUP_CAPACITY; ++i) {
+      snprintf(other.commandId, sizeof(other.commandId), "other-%u", i);
+      link.inject(other);
+    }
+    link.inject(ack);
+    flova::Value::copy(other.commandId, "next");
+    link.inject(other);
+    client.run();
+    CHECK(client.restartReason() == FlovaRestartReason::FactoryReset);
+    CHECK(storage.records.empty());
   }
   testNow = savedNow;
 }
@@ -1424,6 +1742,10 @@ int main() {
   CHECK(observer.count == 7);
   CHECK(observer.kinds[6] == FlovaStatusEventKind::MaintenanceChanged);
   CHECK(!observer.last.maintenance);
+  verifySameVersionOta();
+  verifyInterruptedOta();
+  verifyOtaAcceptanceDeadline();
+  verifyRunningReleaseAfterFailedOffer();
   verifyOtaActivationReportOrdering();
   verifyPowerDownPreparation();
   verifyCredentialOnlyBoot();

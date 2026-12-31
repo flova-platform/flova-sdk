@@ -86,6 +86,9 @@ class Storage {
   virtual bool begin() { return true; }
   virtual bool read(const char* key, void* output, size_t size) = 0;
   virtual size_t recordSize(const char*) { return 0; }
+  // After a failed read, distinguish missing optional records from I/O errors.
+  // Legacy stores use their size convention. Board stores check presence directly.
+  virtual bool recordAbsent(const char* key) { return recordSize(key) == 0; }
   virtual bool write(const char* key, const void* value, size_t size) = 0;
   virtual bool remove(const char* key) = 0;
   // Removes only records owned by the Flova runtime.

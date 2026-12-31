@@ -202,7 +202,9 @@ int main() {
   CHECK(storage.write("settings", value, sizeof(value)));
   CHECK(storage.recordSize("settings") == sizeof(value));
   CHECK(storage.recordSize("ota") == 0);
+  CHECK(storage.write("ota_previous", value, sizeof(value)));
   CHECK(storage.clear());
+  CHECK(storage.recordSize("ota_previous") == 0);
   CHECK(storage.recordSize("settings") == 0);
 
   // Regression: FlovaLinux owns copies of Config strings (safe against caller mutation).

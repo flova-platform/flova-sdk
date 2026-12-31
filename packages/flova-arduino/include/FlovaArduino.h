@@ -24,6 +24,7 @@
 #include "adapters/ArduinoFlovaServices.h"
 #include "FlovaProvisioningAdapter.h"
 #include "FlovaManagedClaim.h"
+#include "FlovaOtaInstallation.h"
 #include "FlovaRuntimeServices.h"
 #include "FlovaRetryBackoff.h"
 #include "FlovaRecovery.h"
@@ -125,18 +126,10 @@ class FlovaClient {
     }
     const bool hasPending = pending_ && ManagedClaim::read(storage_, *pending_);
     if (!hasPending) pending_.reset();
-    memset(&otaPendingRecord_, 0, sizeof(otaPendingRecord_));
-    otaPendingRecordValid_ =
-        storage_.read("ota_pending", &otaPendingRecord_, sizeof(otaPendingRecord_)) &&
-        otaPendingRecord_.magic == kOtaPendingMagic &&
-        otaPendingRecord_.installId.present && otaPendingRecord_.releaseId.present &&
-        memchr(otaPendingRecord_.version, 0, sizeof(otaPendingRecord_.version)) != nullptr &&
-        otaPendingRecord_.version[0];
-    otaActivationFailurePending_ =
-        otaPendingRecordValid_ && strcmp(otaPendingRecord_.version, FLOVA_FIRMWARE_VERSION) != 0;
+    installation_.boot(FLOVA_FIRMWARE_VERSION);
     otaBootState_ = link_.otaBootState();
     otaRollbackReason_[0] = 0;
-    if (otaActivationFailurePending_) {
+    if (installation_.activationFailed()) {
       otaBootState_ = FlovaOtaBootState::RolledBack;
       copy(otaRollbackReason_, "ota_activation_failed");
     }
@@ -338,20 +331,13 @@ class FlovaClient {
       device_.run();
       if (lifecycle_ != FlovaLifecycle::Runtime) return;
       hardware_.serviceActuators(link_.connected() && !link_.applicationPaused());
-      if (factoryResetPending_) {
-        const auto resultStatus = device_.commandResultStatus(factoryResetCommandId_);
-        const bool authRejected =
-            !link_.connected() && strcmp(link_.connectionError(), "link_auth_rejected") == 0;
-        if (resultStatus == flova::CommandResultStatus::Acknowledged || authRejected) {
-          factoryReset();
-          return;
-        }
-        if (resultStatus == flova::CommandResultStatus::Rejected ||
-            static_cast<uint32_t>(millis() - factoryResetRequestedAt_) >= kFactoryResetConfirmTimeoutMs) {
-          factoryResetPending_ = false;
-          factoryResetRequestedAt_ = 0;
-          factoryResetCommandId_[0] = 0;
-        }
+      const auto reset = device_.factoryResetStatus();
+      if (reset == flova::CommandResultStatus::Rejected) {
+        device_.clearFactoryResetConfirmation();
+      } else if (reset == flova::CommandResultStatus::Acknowledged ||
+                 (reset == flova::CommandResultStatus::Pending && resetAuthRejected())) {
+        factoryReset();
+        return;
       }
       if (networkSetup_) return;
       processOta();
@@ -366,7 +352,7 @@ class FlovaClient {
   bool beginNetworkSetup() {
     if (networkSetup_ || lifecycle_ != FlovaLifecycle::Runtime ||
         otaActive() ||
-        otaResultPending_ || factoryResetPending_ || powerDownDraining_ ||
+        otaResultPending_ || factoryResetPending() || powerDownDraining_ ||
         powerDownReady_ || device_.commandResultsPending()) return false;
     setLastError("");
     networkSetup_ = networkSetupDraining_ = true;
@@ -389,7 +375,7 @@ class FlovaClient {
     link_.setSettingsHandler(nullptr, nullptr);
     settings_.reset();
     if (!storage_.remove("settings") || !storage_.remove("config") || !ManagedClaim::discard(storage_) ||
-        !storage_.remove("prov_error") || !storage_.remove("ota_pending")) {
+        !storage_.remove("prov_error") || !installation_.clear()) {
       writeError("storage_failed");
       lifecycle_ = FlovaLifecycle::Failed;
       return false;
@@ -399,12 +385,7 @@ class FlovaClient {
     otaResultPending_ = false;
     otaAcceptStartedAt_ = 0;
     otaOfferWorkspace_.reset();
-    factoryResetPending_ = false;
-    factoryResetRequestedAt_ = 0;
-    factoryResetCommandId_[0] = 0;
     powerDownReady_ = false;
-    otaPendingRecordValid_ = false;
-    otaActivationFailurePending_ = false;
     logEvent_ = {};
     logEventAttempted_ = false;
     lifecycleLogSent_ = false;
@@ -443,7 +424,7 @@ class FlovaClient {
     if (powerDownReady_) return FlovaPowerDownStatus::Ready;
     if (!powerDownDraining_) {
       if (networkSetup_ || !ready() || otaActive() ||
-          otaResultPending_ || factoryResetPending_ || device_.commandResultsPending())
+          otaResultPending_ || factoryResetPending() || device_.commandResultsPending())
         return FlovaPowerDownStatus::Busy;
       // Maintenance pauses application work and uses the existing bounded
       // transport drain. The board may enter its own power state only after
@@ -493,9 +474,7 @@ class FlovaClient {
     link_.disconnect();
     hardware_.failSafe();
     if (!storage_.clear()) return false;
-    factoryResetPending_ = false;
-    factoryResetRequestedAt_ = 0;
-    factoryResetCommandId_[0] = 0;
+    device_.clearFactoryResetConfirmation();
     requestRestart(FlovaRestartReason::FactoryReset);
     return true;
   }
@@ -715,10 +694,9 @@ class FlovaClient {
   flova::RetryBackoff bootstrapBackoff_;
   uint32_t bootstrapRetryAt_ = 0;
   static const uint32_t kBootstrapTimeoutMs = 30000UL;
+  static const uint32_t kOtaAcceptTimeoutMs = 5000UL;
   static const uint32_t kOtaHealthWindowMs = 30000UL;
   static const uint32_t kOtaHealthDeadlineMs = 120000UL;
-  static const uint32_t kFactoryResetConfirmTimeoutMs = 60000UL;
-  static const uint32_t kOtaPendingMagic = 0x4f544131UL;
 
   static FlovaProvisioningResponse handleProvisioning(
       void* context, const flova::ProvisioningHandoff& input) {
@@ -726,19 +704,25 @@ class FlovaClient {
     return static_cast<FlovaClient*>(context)->provision(input);
   }
 
-  static flova::WriteResult handleFactoryResetCommand(void* context,
-                                                       const char* commandId) {
+  bool factoryResetPending() const {
+    return device_.factoryResetStatus() != flova::CommandResultStatus::Unknown;
+  }
+
+  bool resetAuthRejected() const {
+    const char* error = link_.connectionError();
+    // Unlike an ACK, this decision is made here, after consulting the link.
+    return !link_.connected() && error && strcmp(error, "link_auth_rejected") == 0 &&
+           device_.factoryResetStatus() == flova::CommandResultStatus::Pending;
+  }
+
+  static flova::WriteResult handleFactoryResetCommand(void* context, const char*) {
     FlovaClient* self = static_cast<FlovaClient*>(context);
-    if (!self || self->factoryResetPending_)
+    if (!self || self->factoryResetPending())
       return flova::WriteResult::noChange();
     if (self->networkSetup_)
       return flova::WriteResult::reject("network_setup_active");
-    if (!copy(self->factoryResetCommandId_, commandId))
-      return flova::WriteResult::reject("factory_reset_invalid");
     if (!self->provisioning_.invalidateOfflineAccess())
       return flova::WriteResult::reject("storage_failed");
-    self->factoryResetPending_ = true;
-    self->factoryResetRequestedAt_ = millis();
     return flova::WriteResult::accept();
   }
 
@@ -886,11 +870,6 @@ class FlovaClient {
 
   bool otaActive() const { return otaInstallPhase_ != OtaInstallPhase::Idle; }
 
-  void clearOtaPendingRecord() {
-    storage_.remove("ota_pending");
-    otaPendingRecordValid_ = false;
-  }
-
   void queueOtaError(const char* error) {
     otaOfferWorkspace_.reset();
     // An error after Accepted is a separate report, even when acceptance
@@ -902,14 +881,14 @@ class FlovaClient {
   }
 
   void processOta() {
-    if (link_.applicationPaused() || factoryResetPending_) return;
+    if (link_.applicationPaused() || factoryResetPending()) return;
     if (otaResultPending_) {
       if (link_.connected() && link_.publishOtaReport(otaResult_))
         otaResultPending_ = false;
       return;
     }
     // A previous activation failure still needs its original install ID.
-    if (otaActivationFailurePending_ || !link_.hasOtaOffer() || !otaOfferWorkspace_.create()) return;
+    if (installation_.activationFailed() || !link_.hasOtaOffer() || !otaOfferWorkspace_.create()) return;
     if (!link_.takeOtaOffer(*otaOfferWorkspace_) || !otaOfferWorkspace_->installId.present) {
       otaOfferWorkspace_.reset();
       return;
@@ -921,26 +900,13 @@ class FlovaClient {
     const uint32_t maxImageBytes = link_.otaMaxImageBytes();
     if (!maxImageBytes || offer.sizeBytes > maxImageBytes)
       return queueOtaError("ota_image_too_large");
-    if (!offer.releaseId.present || !offer.sizeBytes || !offer.version[0] ||
+    if (!offer.sizeBytes ||
         strncmp(offer.url, "https://", 8) != 0 ||
         (offer.firmwareTarget[0] && provisioningConfig_.firmwareTarget &&
          strcmp(offer.firmwareTarget, provisioningConfig_.firmwareTarget) != 0))
       return queueOtaError("ota_offer_invalid");
 
-    FlovaOtaPendingRecord pending = {};
-    pending.magic = kOtaPendingMagic;
-    pending.installId = offer.installId;
-    pending.releaseId = offer.releaseId;
-    if (!flova::copyBounded(offer.version, pending.version, true))
-      return queueOtaError("ota_offer_invalid");
-    if (!storage_.write("ota_pending", &pending, sizeof(pending)))
-      return queueOtaError("storage_failed");
-    if (!storage_.read("ota_pending", &otaPendingRecord_, sizeof(otaPendingRecord_)) ||
-        memcmp(&otaPendingRecord_, &pending, sizeof(pending)) != 0) {
-      clearOtaPendingRecord();
-      return queueOtaError("storage_verify_failed");
-    }
-    otaPendingRecordValid_ = true;
+    if (const char* error = installation_.stage(offer, FLOVA_FIRMWARE_VERSION)) return queueOtaError(error);
     otaResult_.messageId = nextControlMessageId();
     otaResult_.status = FlovaLinkResultStatus::Accepted;
     copy(otaResult_.errorCode, "ok");
@@ -949,20 +915,28 @@ class FlovaClient {
     serviceOtaInstall();
   }
 
+  bool otaAcceptanceExpired() const {
+    return static_cast<uint32_t>(millis() - otaAcceptStartedAt_) >= kOtaAcceptTimeoutMs;
+  }
+
   void serviceOtaInstall() {
     if (otaInstallPhase_ == OtaInstallPhase::Accepting) {
-      if (link_.connected() && link_.publishOtaReport(otaResult_)) {
+      // Publishing may drain an earlier write and cross the deadline.
+      const bool sent = link_.connected() && !otaAcceptanceExpired() &&
+                        link_.publishOtaReport(otaResult_);
+      const bool connected = link_.connected();
+      const bool expired = otaAcceptanceExpired();
+      if (connected && !expired) {
+        if (!sent) return;
         otaInstallPhase_ = OtaInstallPhase::Draining;
         link_.beginMaintenance();
         return;
       }
-      if (!link_.connected() ||
-          static_cast<uint32_t>(millis() - otaAcceptStartedAt_) >= 5000UL) {
-        clearOtaPendingRecord();
-        otaOfferWorkspace_.reset();
-        otaInstallPhase_ = OtaInstallPhase::Idle;
-        otaResultPending_ = false;
-      }
+      if (!installation_.restore()) setLastError("ota_restore_failed");
+      otaInstallPhase_ = OtaInstallPhase::Idle;
+      if (sent) return queueOtaError(expired ? "ota_accept_timeout" : "ota_download_failed");
+      otaOfferWorkspace_.reset();
+      otaResultPending_ = false;
       return;
     }
     if (otaInstallPhase_ == OtaInstallPhase::Installing) {
@@ -1001,28 +975,27 @@ class FlovaClient {
                                   : result == flova::OtaInstallResult::ResourceUnavailable
                                         ? "resource_unavailable"
                                         : "ota_download_failed";
-    clearOtaPendingRecord();
+    if (!installation_.restore()) setLastError("ota_restore_failed");
     queueOtaError(error);
   }
 
   void reportRuntimeStatus() {
-    if (factoryResetPending_) return;
+    if (factoryResetPending()) return;
     if (!link_.connected()) {
       runtimeReported_ = false;
       return;
     }
     const uint32_t now = millis();
     if (!runtimeReported_) {
-      if (otaActivationFailurePending_) {
-        otaResult_ = {};
-        otaResult_.messageId = nextControlMessageId();
-        otaResult_.installId = otaPendingRecord_.installId;
-        otaResult_.status = FlovaLinkResultStatus::Error;
-        strncpy(otaResult_.errorCode, "ota_activation_failed",
-                sizeof(otaResult_.errorCode) - 1);
+      if (installation_.activationFailed()) {
+        if (!otaResult_.messageId) {
+          otaResult_.messageId = nextControlMessageId();
+          otaResult_.installId = installation_.failedInstall();
+          otaResult_.status = FlovaLinkResultStatus::Error;
+          copy(otaResult_.errorCode, "ota_activation_failed");
+        }
         if (!link_.publishOtaReport(otaResult_)) return;
-        clearOtaPendingRecord();
-        otaActivationFailurePending_ = false;
+        if (!installation_.restore()) setLastError("ota_restore_failed");
       }
       runtimeReported_ = true;
       heartbeatSent_ = false;
@@ -1055,11 +1028,7 @@ class FlovaClient {
               provisioningConfig_.firmwareTarget,
               sizeof(heartbeat.firmwareTarget) - 1);
     }
-    if (otaPendingRecordValid_ &&
-        strcmp(otaPendingRecord_.version, FLOVA_FIRMWARE_VERSION) == 0) {
-      heartbeat.runningReleaseId = otaPendingRecord_.releaseId;
-      heartbeat.lastInstallId = otaPendingRecord_.installId;
-    }
+    installation_.describe(heartbeat);
     if (link_.publishHeartbeat(heartbeat)) {
       heartbeatSent_ = true;
       lastHeartbeatAt_ = now;
@@ -1261,7 +1230,7 @@ class FlovaClient {
   FlovaPhaseStorage<flova::ProvisioningHandoffImage> pending_;
   FlovaPhaseStorage<FlovaLinkOtaOffer> otaOfferWorkspace_;
   FlovaLinkOtaReport otaResult_ = {};
-  FlovaOtaPendingRecord otaPendingRecord_ = {};
+  flova::detail::OtaInstallation installation_{storage_};
   FlovaStatusEvent statusEventWorkspace_ = {};
   FlovaRestartHandler restartHandler_ = nullptr;
   void* restartContext_ = nullptr;
@@ -1272,12 +1241,10 @@ class FlovaClient {
   uint32_t otaAcceptStartedAt_ = 0;
   uint32_t otaBootStartedAt_ = 0;
   uint32_t otaHealthySince_ = 0;
-  uint32_t factoryResetRequestedAt_ = 0;
   char lastError_[flova::kProvisioningErrorBytes] = {};
   char hardwareIdWorkspace_[64] = {};
   char firmwareTargetWorkspace_[FLOVA_LINK_OTA_TARGET_BYTES] = {};
   char otaRollbackReason_[FLOVA_LINK_CODE_BYTES] = {};
-  char factoryResetCommandId_[37] = {};
   enum class OtaInstallPhase : uint8_t { Idle, Accepting, Draining, Installing };
   FlovaLifecycle lifecycle_ = FlovaLifecycle::Idle;
   OtaInstallPhase otaInstallPhase_ = OtaInstallPhase::Idle;
@@ -1292,10 +1259,7 @@ class FlovaClient {
   bool provisioningDuringNetworkStart_ = false;
   bool otaResultPending_ = false;
   bool otaEnabled_ = FLOVA_ENABLE_OTA != 0;
-  bool otaPendingRecordValid_ = false;
-  bool otaActivationFailurePending_ = false;
   bool otaBootTimerStarted_ = false;
   bool otaHealthy_ = false;
   bool statusSnapshotValid_ = false;
-  bool factoryResetPending_ = false;
 };

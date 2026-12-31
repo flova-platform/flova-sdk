@@ -48,6 +48,11 @@ class FlovaEsp8266Storage : public flova::Storage {
     return true;
   }
 
+  bool recordAbsent(const char* key) override {
+    char path[36] = {}, backup[42] = {};
+    return mounted_ && makePaths(key, path, backup) &&
+           !LittleFS.exists(path) && !LittleFS.exists(backup);
+  }
   size_t recordSize(const char* key) override {
     char path[36] = {}, backup[42] = {};
     if (!mounted_ || !makePaths(key, path, backup)) return 0;

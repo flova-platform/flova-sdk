@@ -30,6 +30,7 @@ flova_test(configuration ${arduino} ${esp32})
 flova_test(runtime-services ${arduino})
 flova_test(lifecycle arduino-shim ${arduino})
 flova_test(wifi-recovery ${arduino})
+flova_test(soft-ap arduino-shim ${arduino})
 flova_test(esp8266-ota-writer ${esp8266})
 flova_test(tls-memory ${esp8266})
 

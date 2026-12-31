@@ -10,7 +10,9 @@ namespace flova {
 // A complete GPS fix travels as one ordinary text observation.
 class Location {
  public:
-  explicit Location(Datastream<Text> stream) : stream_(stream) { stream_.mode(Mode::Sample); }
+  explicit Location(Datastream<Text> stream) {
+    if (stream.tryBindSample()) stream_ = stream;
+  }
   bool valid() const { return stream_.valid(); }
 
   WriteResult report(double latitude, double longitude) {

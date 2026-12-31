@@ -314,7 +314,7 @@ bool FileStorage::clear() {
   // untouched so applications can share the directory safely.
   static const char* const keys[] = {"config", "settings", "recovery_lock",
                                      "prov_pending", "prov_error",
-                                     "ota_pending", "wifi", "wifi_trial"};
+                                     "ota_pending", "ota_previous", "wifi", "wifi_trial"};
   bool ok = true;
   for (const char* key : keys) ok = remove(key) && ok;
   return ok;

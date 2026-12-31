@@ -78,6 +78,7 @@ int main() {
   assert(flova::makeNvsStorageKey("prov_pending", storageKey, sizeof(storageKey)) && !strcmp(storageKey, "pp"));
   assert(flova::makeNvsStorageKey("prov_error", storageKey, sizeof(storageKey)) && !strcmp(storageKey, "pe"));
   assert(flova::makeNvsStorageKey("ota_pending", storageKey, sizeof(storageKey)) && !strcmp(storageKey, "op"));
+  assert(flova::makeNvsStorageKey("ota_previous", storageKey, sizeof(storageKey)) && !strcmp(storageKey, "ov"));
   assert(flova::makeNvsStorageKey("wifi", storageKey, sizeof(storageKey)) && !strcmp(storageKey, "wf"));
   assert(flova::makeNvsStorageKey("wifi_trial", storageKey, sizeof(storageKey)) && !strcmp(storageKey, "wt"));
   // Legacy/removed keys must no longer map.

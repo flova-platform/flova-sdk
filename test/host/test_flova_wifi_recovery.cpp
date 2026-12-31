@@ -6,7 +6,12 @@
 
 class Storage final : public flova::Storage {
  public:
+  bool recordAbsent(const char* key) override {
+    return !lookupFailed && !records.count(key);
+  }
+  bool lookupFailed = false;
   bool read(const char* key, void* out, size_t size) override {
+    if (failRead == key) return false;
     auto found = records.find(key);
     if (found == records.end() || found->second.size() != size) return false;
     memcpy(out, found->second.data(), size);
@@ -24,7 +29,7 @@ class Storage final : public flova::Storage {
     records.erase(key); return true;
   }
   std::map<std::string, std::vector<uint8_t>> records;
-  std::string failWrite, failRemove, corruptRead;
+  std::string failRead, failWrite, failRemove, corruptRead;
 };
 class Network final : public FlovaWifiNetworkRuntime {
  public:
@@ -152,9 +157,22 @@ int main() {
   }
   // Crash after candidate write, before promotion marker removal.
   Storage storage;
+  assert(flova::restoreWifiRecovery(storage));
+  storage.lookupFailed = true;
+  assert(!flova::restoreWifiRecovery(storage));
+  storage.lookupFailed = false;
   assert(flova::writeWifiVerified(storage, "wifi_trial", previous));
   assert(flova::writeWifiVerified(storage, "wifi", next));
+  const auto pending = storage.records;
+  storage.failRead = "wifi_trial";
+  assert(!flova::restoreWifiRecovery(storage) && storage.records == pending);
+  storage.failRead.clear();
+  storage.records["wifi_trial"].resize(1);
+  assert(!flova::restoreWifiRecovery(storage));
+  assert(storage.records["wifi_trial"].size() == 1 && storage.records["wifi"] == pending.at("wifi"));
+  storage.records = pending;
   assert(flova::restoreWifiRecovery(storage));
+  assert(!storage.records.count("wifi_trial"));
   flova::WifiRuntimeData saved = {};
   assert(storage.read("wifi", &saved, sizeof(saved)) && flova::sameWifi(saved, previous));
   return 0;

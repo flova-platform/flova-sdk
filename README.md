@@ -58,15 +58,13 @@
   </table>
 </div>
 
-FlovaSDK is the official embedded C++ SDK for connecting ESP32, ESP8266, Linux, and custom C++ devices to the [Flova](https://flova-cloud.xyz) platform.
-
-It provides a simple interface for device provisioning, configuration, typed datastreams, and communication with Flova.
+Use FlovaSDK to send readings from your device to [Flova](https://flova-cloud.xyz) and control it from the app.
 
 ## Installation
 
 **PlatformIO**
 
-Add FlovaSDK to your `platformio.ini`:
+Add FlovaSDK to `lib_deps` in your project's `platformio.ini`.
 
 ```ini
 lib_deps =
@@ -81,38 +79,9 @@ Install `FlovaSDK` through the Library Manager.
 
 See the [Installation Guide](https://docs.flova-cloud.xyz/en/docs/sdk/install).
 
-## ESP32 example
+## Connect your first device
 
-Create a writable Boolean datastream named `led` in your device template. This sketch controls an active-high LED on GPIO 2.
-
-```cpp
-#define FLOVA_ENABLE_SOFTAP 1
-#include <Arduino.h>
-#include <FlovaSDK.h>
-
-FlovaDevice device;
-auto led = device.stream<bool>("led");
-
-void setup() {
-    pinMode(2, OUTPUT);
-
-    led.onWrite([](bool enabled) {
-        digitalWrite(2, enabled ? HIGH : LOW);
-    });
-
-    device.begin();
-}
-
-void loop() {
-    device.run();
-}
-```
-
-The [full sketch](examples/firmware/src/main.cpp) shows how to report setup and connection errors over serial.
-
-## Documentation
-
-For detailed guides, API references, examples, supported platforms, and advanced usage, visit the [Flova Documentation](https://docs.flova-cloud.xyz/).
+Follow the [first sketch tutorial](https://docs.flova-cloud.xyz/en/docs/sdk/first-sketch/) to get started with an ESP32.
 
 ## License
 

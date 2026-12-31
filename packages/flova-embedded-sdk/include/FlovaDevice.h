@@ -7,6 +7,7 @@
 #include "FlovaBuildConfig.h"
 #include "FlovaDatastreamId.h"
 #include "FlovaDevicePorts.h"
+#include "FlovaCommandResults.h"
 #include "FlovaStorageTypes.h"
 #include "FlovaText.h"
 #include "FlovaValue.h"
@@ -23,8 +24,6 @@ static const size_t kMaxDatastreams = FLOVA_DATASTREAM_CAPACITY;
 class Device;
 template <typename T> class Datastream;
 template <typename T> class Setting;
-
-enum class CommandResultStatus : uint8_t { Unknown, Pending, Acknowledged, Rejected };
 
 class Device {
  public:
@@ -70,14 +69,18 @@ class Device {
   // Call from the board loop. Hardware handlers and queued remote commands
   // are applied only through this lifecycle boundary.
   void run() {
+    // A poll can reconnect immediately. Retire the previous session before
+    // the next connection can deliver frames, including on the first run.
+    if (sessionActive_ && !link_.connected()) resetSessionState();
     link_.poll();
+    results_.expireReset();  // Also expire idle, paused and disconnected sessions.
     if (!started_ || !link_.connected()) {
-      if (wasOnline_) resetSessionState();
+      if (sessionActive_) resetSessionState();
       return;
     }
-    wasOnline_ = true;
+    sessionActive_ = true;
     if (link_.applicationPaused()) return;
-    flushResults();
+    results_.flush();
     syncTime();
     // Idle polls need no registry traversal, even for paged registrations.
     if (!dirtyCount_ || clock_.milliseconds() < stateRetryAt_) return;
@@ -87,23 +90,14 @@ class Device {
   }
 
   void resetIdentityState() {
-    for (auto& slot : outcomes_) {
-      slot.reply.reset();
-      slot.retryAt = 0;
-      slot.pending = false;
-      slot.flowControlled = false;
-      slot.status = CommandResultStatus::Unknown;
-    }
+    results_.resetIdentity();
     for (size_t i = 0; i < count_; ++i) stateAt(i).lastCloudRevision = 0;
     resetSessionState();
   }
 
  private:
   void resetSessionState() {
-    // The old socket can no longer deliver its ACK. Replay the cached result
-    // on reconnect, preserving explicit backpressure and the original ID.
-    for (auto& slot : outcomes_)
-      if (slot.pending && !slot.flowControlled) slot.retryAt = 0;
+    results_.disconnected();
     for (auto& d : deliveries_) d = Delivery{};
     stateRetryAt_ = 0;
     pendingTimeId_[0] = 0;
@@ -112,7 +106,7 @@ class Device {
       for (size_t i = 0; i < count_; ++i) stateAt(i).dirty = false;
       dirtyCount_ = 0;
     }
-    wasOnline_ = false;
+    sessionActive_ = false;
   }
 
  public:
@@ -136,23 +130,12 @@ class Device {
     factoryResetContext_ = context;
   }
 
-  bool commandResultsPending() const {
-    for (const auto& slot : outcomes_) if (slot.pending) return true;
-    return false;
-  }
-
-  bool commandResultPending(const char* commandId) const {
-    if (!commandId || !*commandId) return false;
-    for (const auto& slot : outcomes_)
-      if (slot.pending && !strcmp(slot.reply.commandId, commandId)) return true;
-    return false;
-  }
-
+  CommandResultStatus factoryResetStatus() const { return results_.resetStatus(); }
+  void clearFactoryResetConfirmation() { results_.clearReset(); }
+  bool commandResultsPending() const { return results_.pending(); }
+  bool commandResultPending(const char* commandId) const { return results_.pending(commandId); }
   CommandResultStatus commandResultStatus(const char* commandId) const {
-    if (!commandId || !*commandId) return CommandResultStatus::Unknown;
-    for (const auto& slot : outcomes_)
-      if (!strcmp(slot.reply.commandId, commandId)) return slot.status;
-    return CommandResultStatus::Unknown;
+    return results_.status(commandId);
   }
 
   template <typename T> Datastream<T> datastream(const char* key);
@@ -178,9 +161,6 @@ class Device {
   template <typename T> friend class Setting;
   friend class ::FlovaSettingsStore;
   friend class ::FlovaManagedRegistry;
-
-  static_assert(FLOVA_COMMAND_DEDUP_CAPACITY > 0,
-                "FLOVA_COMMAND_DEDUP_CAPACITY must be positive");
 
   static bool validKey(const char* key, size_t& outLength) {
     if (!key || !*key) return false;
@@ -322,21 +302,6 @@ class Device {
     return pageAt(slot).descriptors[(slot - kMaxDatastreams) % kPageSize];
   }
 
-  // Keep results across reconnects, not reboots. Never evict a pending reply.
-  struct Outcome {
-    Message reply;
-    uint64_t retryAt = 0;
-    bool pending = false;
-    bool flowControlled = false;
-    CommandResultStatus status = CommandResultStatus::Unknown;
-  };
-
-  Outcome* pendingResult(uint64_t id) {
-    for (auto& slot : outcomes_)
-      if (slot.pending && slot.reply.messageId == id) return &slot;
-    return nullptr;
-  }
-
   State* state(const char* key, ValueType type, bool narrowInt = false) {
     size_t length = 0;
     if (!validKey(key, length) || !strcmp(key, "__flova.factory_reset")) return nullptr;
@@ -380,6 +345,7 @@ class Device {
     return false;
   }
   void receive(const Message& message) {
+    sessionActive_ = true;
     if (message.kind == MessageKind::TimeResponse) return acceptTime(message);
     if (message.kind == MessageKind::Acknowledgement) {
       settleDelivery(message.messageId, false);
@@ -391,12 +357,9 @@ class Device {
         stateRetryAt_ = until;
         return;
       }
-      if (auto* slot = pendingResult(message.messageId)) {
-        slot->retryAt = until;
-        slot->flowControlled = true;
-      } else
-        for (auto& entry : deliveries_)
-          if (entry.messageId && entry.messageId == message.messageId) entry.retryAt = until;
+      if (results_.defer(message.messageId, until)) return;
+      for (auto& entry : deliveries_)
+        if (entry.messageId == message.messageId) entry.retryAt = until;
       return;
     }
     if (message.kind == MessageKind::Rejection) {
@@ -404,66 +367,33 @@ class Device {
       return;
     }
     if (message.kind != MessageKind::WriteRequest) return;
-    if (!message.commandId[0] || !memchr(message.commandId, 0, sizeof(message.commandId))) return;
-    Outcome* slot = nullptr;
-    for (auto& entry : outcomes_) {
-      if (!strcmp(entry.reply.commandId, message.commandId)) {
-        ++diagnostics_.duplicateCommands;
-        const uint64_t now = clock_.milliseconds();
-        if (entry.reply.messageId && now >= entry.retryAt) {
-          if (entry.pending) sendResult(entry, now);
-          else if (!link_.send(entry.reply)) {
-            // A replay of a settled result only needs retrying if it never left.
-            entry.pending = true;
-            entry.status = CommandResultStatus::Pending;
-            entry.retryAt = now + 50;
-          }
-        }
-        return;
-      }
-      if (!entry.pending && (!slot || entry.reply.messageId < slot->reply.messageId)) slot = &entry;
-    }
-    if (!slot) {
-      ++diagnostics_.queueOverflow;
-      return replyQueueFull(message);
-    }
-    slot->pending = true;
-    slot->status = CommandResultStatus::Pending;
-    slot->reply.messageId = 0;  // Reserved while the application callback runs.
-    Value::copy(slot->reply.commandId, message.commandId);
-    if (message.datastreamId == FLOVA_FACTORY_RESET_DATASTREAM_ID) {
-      if (link_.applicationPaused())
-        return acknowledge(*slot, message, WriteResult::failure("maintenance"), nullptr);
-      if (isCommandExpired(message))
-        return acknowledge(*slot, message, WriteResult::reject(clock_.utcValid() ? "command_expired" : "utc_time_required"), nullptr);
-      const WriteResult result =
-          message.value.type == ValueType::Boolean && message.value.scalar.boolean &&
-                  factoryResetHandler_
-              ? factoryResetHandler_(factoryResetContext_, message.commandId)
-              : WriteResult::reject("factory_reset_invalid");
-      acknowledge(*slot, message, result, nullptr);
-      return;
-    }
-    State* current = stateForId(message.datastreamId);
-    if (!current) return acknowledge(*slot, message, WriteResult::reject("unknown_datastream"), nullptr);
-    if (isCommandExpired(message))
-      return acknowledge(*slot, message, WriteResult::reject(clock_.utcValid() ? "command_expired" : "utc_time_required"), current);
-    bool stale = message.revision && message.revision <= current->lastCloudRevision;
-    WriteResult result = stale
-        ? current->hasValue ? WriteResult::noChange() : WriteResult::reject("state_unavailable")
-        : apply(*current, message.value, message.origin, false);
-    if (result.accepted() && message.revision > current->lastCloudRevision) current->lastCloudRevision = message.revision;
-    acknowledge(*slot, message, result, current);
+    results_.receive(message, [this, &message](const Value*& value) {
+      return applyCommand(message, value);
+    }, [this]() { return originateMessageId(); });
   }
 
-  // Keep the overflow reply off the normal callback stack.
-#if defined(__GNUC__)
-  __attribute__((noinline))
-#endif
-  void replyQueueFull(const Message& request) {
-    Message reply;
-    fillReply(reply, request, WriteResult::failure("command_queue_full"), nullptr);
-    link_.send(reply);
+  WriteResult applyCommand(const Message& message, const Value*& value) {
+    const bool reset = message.datastreamId == FLOVA_FACTORY_RESET_DATASTREAM_ID;
+    if (reset && link_.applicationPaused()) return WriteResult::failure("maintenance");
+    State* current = reset ? nullptr : stateForId(message.datastreamId);
+    if (!reset && !current) return WriteResult::reject("unknown_datastream");
+    if (isCommandExpired(message)) {
+      if (current && current->hasValue) value = &current->payload;
+      return WriteResult::reject(clock_.utcValid() ? "command_expired" : "utc_time_required");
+    }
+    if (reset) {
+      if (message.value.type != ValueType::Boolean || !message.value.scalar.boolean ||
+          !factoryResetHandler_) return WriteResult::reject("factory_reset_invalid");
+      return factoryResetHandler_(factoryResetContext_, message.commandId);
+    }
+    const bool stale = message.revision && message.revision <= current->lastCloudRevision;
+    const WriteResult result = stale
+        ? current->hasValue ? WriteResult::noChange() : WriteResult::reject("state_unavailable")
+        : apply(*current, message.value, message.origin, false);
+    if (result.accepted() && message.revision > current->lastCloudRevision)
+      current->lastCloudRevision = message.revision;
+    if (current->hasValue) value = &current->payload;
+    return result;
   }
 
   const char* validateWriteValue(const State& state, const Value& value) const {
@@ -567,6 +497,7 @@ class Device {
   // one timer/message record per declared datastream. A retry of a changed
   // value receives a fresh ID; an ACK only retires the revision actually sent.
   void publish(State& state) {
+    sessionActive_ = true;
     const uint64_t now = clock_.milliseconds();
     if (!flovaValidDatastreamId(state.id) || now < stateRetryAt_) return;
     const size_t slot = state.id - 1;
@@ -627,52 +558,6 @@ class Device {
     }
   }
 
-  void acknowledge(Outcome& slot, const Message& request, const WriteResult& result, const State* state) {
-    slot.reply.reset();
-    fillReply(slot.reply, request, result, state);
-    sendResult(slot, clock_.milliseconds());
-  }
-
-  void fillReply(Message& reply, const Message& request, const WriteResult& result, const State* state) {
-    const bool accepted = result.accepted();
-    reply.kind = accepted ? MessageKind::Acknowledgement : MessageKind::Error;
-    reply.messageId = originateMessageId();
-    reply.datastreamId = request.datastreamId;
-    Value::copy(reply.commandId, request.commandId);
-    Value::copy(reply.correlationId, request.correlationId);
-    Value::copy(reply.reason, result.reason);
-    if (!accepted) {
-      const size_t reasonLen = detail::boundedLength(reply.reason, sizeof(reply.reason) - 1);
-      if (!reasonLen || !detail::validUtf8(reply.reason, reasonLen))
-        Value::copy(reply.reason,
-                    result.status == WriteStatus::Rejected ? "rejected" : "failed");
-    }
-    reply.revision = request.revision;
-    reply.resultStatus = accepted ? 0 : result.status == WriteStatus::Rejected ? 4 : 3;
-    if (result.status == WriteStatus::NoChange) reply.resultStatus = 2;
-    if (!request.datastreamId) Value::copy(reply.unresolvedKey, request.unresolvedKey);
-    else if (request.datastreamId == FLOVA_FACTORY_RESET_DATASTREAM_ID && accepted)
-      reply.value = Value::from(true);
-    else if (state && state->hasValue) reply.value = state->payload;
-  }
-
-  void sendResult(Outcome& slot, uint64_t now) {
-    slot.flowControlled = false;
-    // Allow five seconds for an ACK (two seconds for factory reset so retries
-    // happen promptly) only after the transport accepts the result. A busy link
-    // has nothing to acknowledge. Retry the same ID.
-    const uint64_t ackWindow =
-        slot.reply.datastreamId == FLOVA_FACTORY_RESET_DATASTREAM_ID ? 2000 : 5000;
-    slot.retryAt = now + ackWindow;
-    if (!link_.send(slot.reply)) slot.retryAt = now + 50;
-  }
-
-  void flushResults() {
-    const uint64_t now = clock_.milliseconds();
-    for (auto& slot : outcomes_)
-      if (slot.pending && slot.reply.messageId && now >= slot.retryAt) sendResult(slot, now);
-  }
-
   void syncTime() {
     const uint64_t now = clock_.milliseconds();
     // Tick zero is a valid send time. The ID marks an outstanding request.
@@ -713,14 +598,7 @@ class Device {
 
   void settleDelivery(uint64_t messageId, bool rejected) {
     if (!messageId) return;
-    if (auto* slot = pendingResult(messageId)) {
-      slot->pending = false;
-      slot->status = rejected ? CommandResultStatus::Rejected : CommandResultStatus::Acknowledged;
-      slot->retryAt = 0;
-      if (rejected) ++diagnostics_.rejectedDeliveries;
-      return;
-    }
-    finishDelivery(messageId, rejected);
+    if (!results_.settle(messageId, rejected)) finishDelivery(messageId, rejected);
   }
 
   Link& link_;
@@ -732,7 +610,6 @@ class Device {
 #endif
   Descriptor descriptors_[kMaxDatastreams]{};
   Delivery deliveries_[4];
-  Outcome outcomes_[FLOVA_COMMAND_DEDUP_CAPACITY];
   uint64_t lastTimeRequest_ = 0;
   uint64_t timeRetryAt_ = 0;
   uint64_t stateRetryAt_ = 0;
@@ -745,11 +622,13 @@ class Device {
   FactoryResetHandler factoryResetHandler_;
   void* factoryResetContext_;
   Diagnostics diagnostics_;
+  detail::CommandResults results_{link_, clock_, diagnostics_};
   uint32_t timeSequence_ = 0;
   char pendingTimeId_[sizeof("time-4294967295")] = {};
   uint16_t dirtyCount_ = 0;
   bool started_;
-  bool wasOnline_ = false;
+  // Reports and inbound frames can create session state before the first run().
+  bool sessionActive_ = false;
   bool linkAttached_ = false;
 };
 
@@ -802,6 +681,17 @@ template <typename T> class Datastream {
   Datastream& onWrite(void (*handler)(T)) { tryOnWrite(handler); return *this; }
   Datastream& onWrite(void (*handler)(void*, T), void* context) { tryOnWrite(handler, context); return *this; }
  private:
+  friend class Location;
+  // Helpers may share a sample or initialize an unused stream. Only an
+  // explicit mode() call may repurpose a stream already in use.
+  bool tryBindSample() {
+    Device::State* current = state();
+    if (!current) return false;
+    if (current->mode == Mode::Sample) return true;
+    if (current->mode != Mode::State || current->dispatch || current->hasValue) return false;
+    current->mode = Mode::Sample;
+    return true;
+  }
   static WriteResult call(WriteResult (*fn)(T), void*, T value) { return fn(value); }
   static WriteResult call(WriteResult (*fn)(void*, T), void* ctx, T value) { return fn(ctx, value); }
   static WriteResult call(void (*fn)(T), void*, T value) { fn(value); return WriteResult::accept(); }
