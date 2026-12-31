@@ -13,22 +13,18 @@
 class FlovaEsp32BleIdentity {
  public:
   char setup[33] = {};
-  char control[33] = {};
   char tag[13] = {};
 
   // Runtime-only builds must never generate a pairing identity or open enrollment.
-  bool resume(bool controlEnabled) {
-    if (!store_.begin("flova-ble", false)) return false;
-    if (!controlEnabled || !store_.isKey("root")) return true;
-    return store_.getBytes("root", root_, sizeof(root_)) == sizeof(root_) &&
-           derive("control", control, 16);
+  bool resume() {
+    return store_.begin("flova-ble", false);
   }
 
   bool begin(int ledPin, bool (*allowEnrollment)()) {
     if (!store_.begin("flova-ble", false)) return false;
     if (store_.isKey("root")) {
       return store_.getBytes("root", root_, sizeof(root_)) == sizeof(root_) &&
-             derive("setup", setup, 16) && derive("control", control, 16) &&
+             derive("setup", setup, 16) &&
              derive("discovery", tag, 6);
     }
     if (ledPin >= 0 && !GPIO_IS_VALID_OUTPUT_GPIO(ledPin)) return false;
@@ -56,7 +52,6 @@ class FlovaEsp32BleIdentity {
     if (store_.isKey("root") && !store_.remove("root")) return false;
     portENTER_CRITICAL(&lock_);
     mbedtls_platform_zeroize(root_, sizeof(root_));
-    mbedtls_platform_zeroize(control, sizeof(control));
     portEXIT_CRITICAL(&lock_);
     return true;
   }
@@ -147,31 +142,26 @@ class FlovaEsp32BleIdentity {
     if (!token || strlen(token) != 43 || !accepts(token)) return false;
     if (pairing()) {
       uint8_t rootCopy[32] = {};
-      char nextControl[sizeof(control)] = {};
       char nextSetup[sizeof(setup)] = {};
       char nextTag[sizeof(tag)] = {};
       portENTER_CRITICAL(&lock_);
       memcpy(rootCopy, root_, sizeof(rootCopy));
       portEXIT_CRITICAL(&lock_);
-      const bool stored = derive("control", nextControl, 16) &&
-                          derive("setup", nextSetup, 16) &&
+      const bool stored = derive("setup", nextSetup, 16) &&
                           derive("discovery", nextTag, 6) &&
                           store_.putBytes("root", rootCopy, sizeof(rootCopy)) == sizeof(rootCopy);
       mbedtls_platform_zeroize(rootCopy, sizeof(rootCopy));
       if (!stored) {
-        mbedtls_platform_zeroize(nextControl, sizeof(nextControl));
         mbedtls_platform_zeroize(nextSetup, sizeof(nextSetup));
         mbedtls_platform_zeroize(nextTag, sizeof(nextTag));
         return false;
       }
       if (pin_ >= 0) digitalWrite(pin_, LOW);
       portENTER_CRITICAL(&lock_);
-      memcpy(control, nextControl, sizeof(control));
       memcpy(setup, nextSetup, sizeof(setup));
       memcpy(tag, nextTag, sizeof(tag));
       pairing_ = false;
       portEXIT_CRITICAL(&lock_);
-      mbedtls_platform_zeroize(nextControl, sizeof(nextControl));
       mbedtls_platform_zeroize(nextSetup, sizeof(nextSetup));
       mbedtls_platform_zeroize(nextTag, sizeof(nextTag));
     }

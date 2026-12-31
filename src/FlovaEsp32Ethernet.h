@@ -29,7 +29,7 @@ class FlovaEsp32Ethernet final {
                      eth_phy_type_t phyType = ETH_PHY_LAN8720)
       : phyAddress_(phyAddress), power_(power), mdc_(mdc), mdio_(mdio),
         clockMode_(clockMode), phyType_(phyType), linkPlatform_(),
-        link_(linkPlatform_, entropy_), identity_("custom_ethernet_esp32"),
+        link_(linkPlatform_, entropy_), identity_("custom_ethernet_" CONFIG_IDF_TARGET),
         client_(link_, provisioning_, network_, tlsClock_, identity_, storage_,
                 clock_, logger_, entropy_, hardware_) {
     client_.setRestartHandler(scheduleManagedRestart, this);
@@ -83,41 +83,13 @@ class FlovaEsp32Ethernet final {
 
   const char* enrollmentFingerprint() const { return fingerprint_; }
 
-  bool logEvent(const char* code, const char* message = "") {
-    return client_.logEvent(code, message);
-  }
   using State = FlovaClient::State;
-  State state() const { return client_.state(); }
-  void onConnected(void (*fn)()) { client_.onConnected(fn); }
-  void onDisconnected(void (*fn)()) { client_.onDisconnected(fn); }
-  void onStateChange(void (*fn)(State)) { client_.onStateChange(fn); }
-  void onError(void (*fn)(const char*)) { client_.onError(fn); }
-  const flova::Diagnostics& diagnostics() const { return client_.diagnostics(); }
-  FlovaLifecycle lifecycle() const { return client_.lifecycle(); }
-  bool connected() const { return client_.connected(); }
-  bool ready() const { return client_.ready(); }
-  const char* lastError() const { return client_.lastError(); }
-  void enableOta(bool enabled = true) { client_.setOtaEnabled(enabled); }
+  FLOVA_CLIENT_FACADE_COMMON_METHODS(client_)
   void setRestartHandler(FlovaRestartHandler handler, void* context = nullptr) {
     client_.setRestartHandler(handler ? handler : scheduleManagedRestart,
                               handler ? context : this);
   }
-  bool restartRequired() const { return client_.restartRequired(); }
-  FlovaRestartReason restartReason() const { return client_.restartReason(); }
   bool factoryReset() { return client_.factoryReset(); }
-
-  template <typename T>
-  flova::Datastream<T> datastream(const char* key) {
-    return client_.datastream<T>(key);
-  }
-  template <typename T>
-  flova::Datastream<T> stream(const char* key) {
-    return client_.datastream<T>(key);
-  }
-  template <typename T>
-  flova::Setting<T> setting(const char* key, const T& defaultValue) {
-    return client_.setting<T>(key, defaultValue);
-  }
 
  private:
   char fingerprint_[65] = {};

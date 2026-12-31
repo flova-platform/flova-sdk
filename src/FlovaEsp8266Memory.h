@@ -23,14 +23,19 @@ static const uint32_t kTlsDramReserveBytes = 4096 + 3072;
 static const uint32_t kBearSslStackBytes = 6200;
 static const uint32_t kTlsDramBlockReserveBytes = 256;
 
+// Match WiFiClientSecure::setBufferSizes in the stock Arduino core.
+inline uint32_t bearSslBufferBytes(uint32_t requested) {
+  return requested < 512 ? 512 : requested > 16384 ? 16384 : requested;
+}
+
 // Pure budget calculation, shared by the board preflight and host boundary
 // tests. Trust anchors and existing Wi-Fi allocations are already in stats.
 inline TlsResourceStatus tlsResourceStatusFor(
     const TlsHeapStats& stats, TlsUse use, uint32_t receiveBytes,
     uint32_t transmitBytes, uint32_t sslContextBytes,
     uint32_t x509ContextBytes, bool stackAllocated) {
-  const uint32_t receiveAllocation = receiveBytes + kBearSslInputOverheadBytes;
-  const uint32_t transmitAllocation = transmitBytes + kBearSslOutputOverheadBytes;
+  const uint32_t receiveAllocation = bearSslBufferBytes(receiveBytes) + kBearSslInputOverheadBytes;
+  const uint32_t transmitAllocation = bearSslBufferBytes(transmitBytes) + kBearSslOutputOverheadBytes;
   // WiFiClientSecure's constructor allocates the 6200-byte shared thunk
   // stack and aborts on OOM. Preflight must run before constructing it.
   const uint32_t stackBytes = stackAllocated ? 0 : kBearSslStackBytes;
@@ -41,10 +46,10 @@ inline TlsResourceStatus tlsResourceStatusFor(
   dramLargestAllocation += kTlsDramBlockReserveBytes;
   const uint32_t dramRequired = sslContextBytes + x509ContextBytes + stackBytes +
       kTlsDramReserveBytes + (use == TlsUse::Ota ? 4096 : 0);
-  const uint32_t largest = receiveAllocation > dramLargestAllocation
-                               ? receiveAllocation : dramLargestAllocation;
+  if (receiveAllocation > dramLargestAllocation) dramLargestAllocation = receiveAllocation;
+  if (transmitAllocation > dramLargestAllocation) dramLargestAllocation = transmitAllocation;
   return stats.dramFree >= dramRequired + receiveAllocation + transmitAllocation &&
-         stats.dramMaxBlock >= largest ? TlsResourceStatus::Ready
+         stats.dramMaxBlock >= dramLargestAllocation ? TlsResourceStatus::Ready
                                       : TlsResourceStatus::InsufficientMemory;
 }
 

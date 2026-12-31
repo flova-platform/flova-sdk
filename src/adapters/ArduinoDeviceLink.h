@@ -39,7 +39,7 @@ class ArduinoDeviceLink final {
 
   ArduinoDeviceLink(FlovaArduinoPlatform& platform, FlovaEntropySource&)
       : platform_(platform) {}
-  ~ArduinoDeviceLink() { disconnect(false); }
+  ~ArduinoDeviceLink() { disconnect(); }
   void beginDrain() {
     drainFailed_ = false;
     draining_ = true;
@@ -65,15 +65,14 @@ class ArduinoDeviceLink final {
     return host_[0] != 0;
   }
 
-  bool connected() {
-    return active_ && platform_.connected() &&
-           (bootstrap_ || (authenticated_));
+  bool connected() const {
+    return active_ && (bootstrap_ || authenticated_) && platform_.connected();
   }
 
-  bool tlsOpening() const { return connecting_ && transportOpening_; }
+  bool tlsOpening() const { return connecting_; }
 
   bool connectionInProgress() const {
-    return connecting_ || (active_ && (!authenticated_));
+    return connecting_ || (active_ && !authenticated_);
   }
 
   const uint8_t* deviceUuid() const { return identityValid_ ? deviceId_ : nullptr; }
@@ -91,8 +90,7 @@ class ArduinoDeviceLink final {
     disconnect();
     connectionAttemptFailed_ = false;
     resourceUnavailable_ = false;
-    if (!openConnection(false)) return false;
-    return true;
+    return openConnection(false);
   }
 
   bool connectBootstrap(const char* token, const char* hardwareId,
@@ -130,8 +128,6 @@ class ArduinoDeviceLink final {
     connectionAttemptFailed_ = false;
     return failed;
   }
-
-
 
   using Writer = flova::link::Writer;
   using Reader = flova::link::Reader;
@@ -241,28 +237,25 @@ class ArduinoDeviceLink final {
       if (!ok || elapsed >= 5000UL || !platform_.linkWriteBusy()) {
         drainFailed_ = !ok || (platform_.linkWriteBusy() && elapsed >= 5000UL);
         draining_ = false;
-        disconnect(false);
+        disconnect();
       }
       return;
     }
     if (!active_ && !connecting_) return;
     // A transport worker that failed during open also reports writes unavailable.
     // Read the open result first so the recovery policy sees the actual cause.
-    if (!transportOpening_ && !platform_.serviceLinkWrite()) return failConnection("link_transport_write_failed");
+    if (!connecting_ && !platform_.serviceLinkWrite()) return failConnection("link_transport_write_failed");
     if (connecting_) {
-      if (transportOpening_) {
-        const FlovaLinkOpenStatus status = platform_.pollLink();
-        if (status == FlovaLinkOpenStatus::InProgress) {
-          if (static_cast<uint32_t>(millis() - responseStartedAt_) >= 30000UL) failConnection("link_open_timeout");
-          return;
-        }
-        if (status == FlovaLinkOpenStatus::Failed) {
-          resourceUnavailable_ = platform_.resourceRecoveryRequired();
-          return failConnection(platform_.linkError());
-        }
-        transportOpening_ = false;
-        if (!ensureWorkspace()) return failConnection("link_workspace_failed");
+      const FlovaLinkOpenStatus status = platform_.pollLink();
+      if (status == FlovaLinkOpenStatus::InProgress) {
+        if (static_cast<uint32_t>(millis() - responseStartedAt_) >= 30000UL) failConnection("link_open_timeout");
+        return;
       }
+      if (status == FlovaLinkOpenStatus::Failed) {
+        resourceUnavailable_ = platform_.resourceRecoveryRequired();
+        return failConnection(platform_.linkError());
+      }
+      if (!ensureWorkspace()) return failConnection("link_workspace_failed");
       connecting_ = false;
       active_ = true;
       SendFailure failure = SendFailure::None;
@@ -329,12 +322,7 @@ class ArduinoDeviceLink final {
     dispatching_ = false;
     releaseIdleWorkspace();
   }
-  bool takeBootstrapError() {
-    const bool pending = bootstrapErrorPending_;
-    bootstrapErrorPending_ = false;
-    return pending;
-  }
-  bool takeBootstrapError(char* output, size_t capacity) {
+  bool takeBootstrapError(char* output = nullptr, size_t capacity = 0) {
     const bool pending = bootstrapErrorPending_;
     if (pending && output && capacity) {
       const size_t length = strnlen(connectionError_, capacity - 1);
@@ -344,7 +332,7 @@ class ArduinoDeviceLink final {
     bootstrapErrorPending_ = false;
     return pending;
   }
-  void disconnect(bool notifyPeer = false) {
+  void disconnect(bool = false) {
     if (disconnecting_) return;
     disconnecting_ = true;
     if (settingsPending_ && settingsHandler) settingsHandler(settingsContext, {});
@@ -354,7 +342,6 @@ class ArduinoDeviceLink final {
                                pendingFrameCount_ != 0;
     active_ = false;
     connecting_ = false;
-    transportOpening_ = false;
     authenticated_ = false;
     bootstrap_ = false;
     pendingFrameCount_ = 0;
@@ -366,7 +353,6 @@ class ArduinoDeviceLink final {
       workspace_->expected = 0;
     }
     bootstrapCredentials_.reset();
-    (void)notifyPeer;
     if (hadConnection || !platform_.linkClosed()) platform_.closeLink();
     disconnecting_ = false;
     releaseIdleWorkspace();
@@ -425,7 +411,6 @@ class ArduinoDeviceLink final {
     }
     connecting_ = true;
     responseStartedAt_ = millis();
-    transportOpening_ = true;
     bootstrap_ = bootstrap;
     authenticated_ = false;
     return true;
@@ -725,7 +710,6 @@ class ArduinoDeviceLink final {
   uint16_t port_ = 9444;
   bool active_ = false;
   bool connecting_ = false;
-  bool transportOpening_ = false;
   bool authenticated_ = false;
   bool bootstrap_ = false;
   FlovaArduinoPlatform& platform_;
