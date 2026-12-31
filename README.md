@@ -110,14 +110,6 @@ void loop() {
 
 The [full sketch](examples/firmware/src/main.cpp) shows how to report setup and connection errors over serial.
 
-## Report a GPS fix
-
-In Console, create a **Location** datastream with the key `GPS`, publish and apply the template version, then select that stream as the device's GPS source.
-
-Register `auto location = FLOVA_LOCATION(device, "GPS");` before `device.begin()`. While connected, call `location.report(latitude, longitude)` with a valid fix in decimal degrees. Each pair is one read-only sample. Skip reports when the receiver has no fix: `0,0` is a real position.
-
-The [ESP32 and ESP8266 example](examples/location/src/main.cpp) sends a simulated fix every 30 seconds. Build it with `pio run -e location-esp32` or `pio run -e location-esp8266`.
-
 ## Documentation
 
 For detailed guides, API references, examples, supported platforms, and advanced usage, visit the [Flova Documentation](https://docs.flova-cloud.xyz/).
