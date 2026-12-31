@@ -93,7 +93,10 @@ int main() {
     FlovaLinux::Config config = {"tls://localhost:9444", "a28cbe21-fd34-4cf6-8f28-8264e90192c7",
                                  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", fresh};
     FlovaLinux device(config);
+    auto location = FLOVA_LOCATION(device, "GPS");
+    CHECK(location.valid());
     CHECK(device.begin());
+    CHECK(!strcmp(location.report(51.507351, -0.127758).reason, "offline"));
     struct stat info = {};
     CHECK(stat(fresh, &info) == 0 && S_ISDIR(info.st_mode));
   }

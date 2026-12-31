@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <limits>
 #include <map>
 #include <string>
 #include <vector>
@@ -112,6 +113,9 @@ static void verifyFullCapacityAndIntegerSafety() {
     assert(stream.report(flova::Text(value)).accepted());
     assert(strcmp(stream.value().c_str(), value) == 0);
   }
+  auto overflowLocation = FLOVA_LOCATION(device, "GPS");
+  assert(!overflowLocation.valid());
+  assert(!overflowLocation.report(0, 0).accepted());
   assert(device.datastreamCount() == 64 && device.begin());
   assert(!device.datastream<bool>("overflow").write(true).accepted());
   device.run();
@@ -125,6 +129,44 @@ static void verifyFullCapacityAndIntegerSafety() {
   assert(numeric.begin());
   assert(integer.write(INT64_MAX).accepted() && integer.value() == INT64_MAX);
   assert(integer.write(INT64_MIN).accepted() && integer.value() == INT64_MIN);
+}
+
+static void verifyLocation() {
+  TestStorage storage; TestLink link; TestClock clock; TestLogger logger;
+  flova::Device device(link, storage, clock, logger);
+  auto location = FLOVA_LOCATION(device, "GPS");
+  assert(location.valid() && device.begin());
+  assert(device.datastreamCount() == 1);
+
+  auto check = [&](double latitude, double longitude, const char* expected) {
+    const int before = link.stateSends;
+    assert(location.report(latitude, longitude).accepted());
+    assert(link.stateSends == before + 1);
+    assert(link.last.kind == flova::MessageKind::StateUpdate);
+    assert(link.last.value.type == flova::ValueType::Text);
+    assert(strcmp(link.last.value.text.c_str(), expected) == 0);
+    link.acknowledge(link.last.messageId);
+  };
+  check(51.507351, -0.127758, "51.507351,-0.127758");
+  // A stationary receiver can send the same coordinates as a fresh sample.
+  check(51.507351, -0.127758, "51.507351,-0.127758");
+  check(-90, -180, "-90.000000,-180.000000");
+  check(90, 180, "90.000000,180.000000");
+  check(-0.0, -0.0000001, "0.000000,0.000000");
+  check(-0.0000008, 12.9999999, "-0.000001,13.000000");
+
+  const int before = link.stateSends;
+  const auto invalid = location.report(90.0000001, 0);
+  assert(!invalid.accepted() && strcmp(invalid.reason, "invalid_location") == 0);
+  assert(!location.report(0, -180.0000001).accepted());
+  assert(!location.report(std::numeric_limits<double>::quiet_NaN(), 0).accepted());
+  assert(!location.report(0, std::numeric_limits<double>::infinity()).accepted());
+  link.online = false;
+  assert(!location.report(10, 20).accepted());
+  assert(link.stateSends == before);
+  auto stream = device.stream<flova::Text>("GPS");
+  assert(strcmp(stream.write("0.000000,0.000000").reason, "not_writable") == 0);
+  assert(strcmp(stream.value().c_str(), "-0.000001,13.000000") == 0);
 }
 
 static void verifyCustomCodeHelpers() {
@@ -414,6 +456,7 @@ int main() {
   verifyLocalTimers();
   verifyFullCapacityAndIntegerSafety();
   verifyCustomCodeHelpers();
+  verifyLocation();
 
   TestLink link; TestStorage storage; TestClock clock; TestLogger logger; flova::Device device(link, storage, clock, logger);
   flova::Datastream<bool> relay = device.datastream<bool>("relay");
